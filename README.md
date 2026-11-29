@@ -260,7 +260,7 @@ used only once it is installed: `marsa install php 8.3`.
 | `marsa autostart [on\|off]` | Start Marsa at login, or not. |
 | `marsa setup` | HTTPS and `.test` names: once, with your password. |
 | `marsa doctor` | Check everything and say how to fix what is wrong. |
-| `marsa uninstall --all [--delete-data]` | Remove Marsa from this Mac (see below). |
+| `marsa uninstall --all [--delete-data]` | Remove Marsa from this system (see below). |
 
 `marsa <command> --help` explains each one.
 
@@ -286,13 +286,14 @@ marsa uninstall --all
 ```
 
 It asks before it removes anything. Then it stops Marsa and removes what
-`marsa setup` added to the system (macOS asks for your password once). It
-also asks whether to delete Marsa's data folder: the installed runtimes, the
-settings, and the certificate authority. `--delete-data` deletes the folder
-without that question, and `--yes` answers the first one. At the end, take
-Marsa out of your `PATH`: on macOS and Linux, delete the line from `~/.zshrc`
-(and from `~/.zprofile` if you added it there for 0.1.0-rc.1); on Windows,
-remove Marsa's two folders from your user's environment variables (search for
+`marsa setup` added to the system (your system asks for an administrator
+password once; on Windows, a UAC prompt). It also asks whether to delete
+Marsa's data folder: the installed runtimes, the settings, and the
+certificate authority. `--delete-data` deletes the folder without that
+question, and `--yes` answers the first one. At the end, take Marsa out of
+your `PATH`: on macOS and Linux, delete the line from `~/.zshrc` (and from
+`~/.zprofile` if you added it there for 0.1.0-rc.1); on Windows, remove
+Marsa's two folders from your user's environment variables (search for
 "environment variables" in Settings).
 
 This works on macOS, Windows, and Linux (Linux and Windows are a preview). On

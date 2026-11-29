@@ -43,7 +43,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Install a version of PHP, Node.js, Composer, Caddy, PostgreSQL,
-    /// MySQL, or Valkey.
+    /// MySQL, Valkey, or Mailpit.
     Install(InstallArgs),
     /// List the installed versions.
     Runtimes(RuntimesArgs),
@@ -57,11 +57,12 @@ enum Command {
     /// Marsa refuses a version that is the default, that a site is set to,
     /// or that the running Caddy uses.
     ///
-    /// "marsa uninstall --all" removes Marsa from this system (macOS): the
-    /// redirect of ports 80 and 443, the .test setting, the trust in Marsa's
-    /// certificates, and the start at login; then it stops the daemon. It
-    /// asks you to type yes first, and macOS asks for an administrator
-    /// password. The data folder stays unless you agree to delete it.
+    /// "marsa uninstall --all" removes Marsa from this system: what "marsa
+    /// setup" added to it (such as the .test names and the trust in Marsa's
+    /// certificates) and the start at login; then it stops the daemon. It
+    /// asks you to type yes first, and the system asks for an administrator
+    /// password (a UAC prompt on Windows). The data folder stays unless you
+    /// agree to delete it.
     Uninstall(UninstallCommand),
     /// Start, stop, or check the Marsa daemon (marsad).
     #[command(subcommand)]
