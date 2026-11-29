@@ -179,25 +179,29 @@ minisign -V -P $public_key -m SHA256SUMS
 
 $built"
 
+# The buttons come from main, so the pages need no other service, and a
+# button never changes its address between releases.
+buttons="https://raw.githubusercontent.com/XJOC/marsa/main/.github/release-buttons"
 # One row of the download table: the computer, the button's text for screen
-# readers, and the text on the button.
+# readers, and the file of the button.
 row() {
-  printf '| %s | [![%s](https://img.shields.io/badge/Download-%s-2563eb?style=for-the-badge)](%s/%s) |\n' \
-    "$1" "$2" "$3" "$download" "$ARCHIVE"
+  [ -f "$ROOT/.github/release-buttons/$3.svg" ] ||
+    { echo "missing .github/release-buttons/$3.svg" >&2; exit 1; }
+  printf '| %s | [![%s](%s/%s.svg)](%s/%s) |\n' \
+    "$1" "$2" "$buttons" "$3" "$download" "$ARCHIVE"
 }
 # A folded section. The blank lines let GitHub render the Markdown inside.
 section() { printf '<details>\n<summary><b>%s</b></summary>\n\n%s\n\n</details>\n\n' "$1" "$2"; }
 
 {
   printf '%s\n\n' "$summary"
+  # GitHub puts "user-content-" before the id of the anchor below.
+  printf '**⬇ Download:** the buttons are at the [bottom of this page](#user-content-download).\n\n'
   section "Install with one command" "$install"
   section "What's new in $VERSION" "$points"$'\n\n'"$links"
   section "Requirements" "$requirements"
   section "Verify your download" "$verify"
-  if has darwin-; then
-    section "Which Mac do I have?" 'Open the Apple menu, then **About This Mac**. "Chip: Apple M…" means Apple chip. "Processor: Intel" means Intel.'
-  fi
-  printf '## ⬇ Download\n\n'
+  printf '<a id="download"></a>\n\n## ⬇ Download\n\n'
   if has darwin-; then
     printf '> **On a Mac?** Use the command in **Install with one command** above, not the button. Marsa is not signed by Apple yet, so macOS may refuse to open a file you download in a browser.\n\n'
   fi
@@ -207,13 +211,16 @@ section() { printf '<details>\n<summary><b>%s</b></summary>\n\n%s\n\n</details>\
     has "$platform" || continue
     set_platform "$platform"
     case "$platform" in
-      darwin-arm64) row "**Mac** with an Apple chip (M1 or newer)" "Download for Mac, Apple chip" Apple_chip ;;
-      darwin-x64) row "**Mac** with an Intel processor" "Download for Mac, Intel" Intel ;;
-      windows-x64) row "**Windows** (preview)" "Download for Windows" Windows ;;
-      linux-x64) row "**Linux** on a normal PC (preview)" "Download for Linux" Linux ;;
-      linux-arm64) row "**Linux** on ARM, such as Raspberry Pi 4 or 5 (preview)" "Download for Linux ARM" Linux_ARM ;;
+      darwin-arm64) row "**Mac** with an Apple chip (M1 or newer)" "Download for Mac, Apple chip" download-mac-apple-chip ;;
+      darwin-x64) row "**Mac** with an Intel processor" "Download for Mac, Intel" download-mac-intel ;;
+      windows-x64) row "**Windows** (preview)" "Download for Windows" download-windows ;;
+      linux-x64) row "**Linux** on a normal PC (preview)" "Download for Linux" download-linux ;;
+      linux-arm64) row "**Linux** on ARM, such as Raspberry Pi 4 or 5 (preview)" "Download for Linux ARM" download-linux-arm ;;
     esac
   done
+  if has darwin-; then
+    printf '\n**Which Mac do I have?** Open the Apple menu, then **About This Mac**. "Chip: Apple M…" means Apple chip. "Processor: Intel" means Intel.\n'
+  fi
 } > "$NOTES"
 
 cat SHA256SUMS
