@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Refuses a release that must not be made: one from a branch other than main,
-# or one whose tag or release exists already.
+# one without its release notes (tools/release/notes/<version>.md), or one
+# whose tag or release exists already.
 #
 #   TAG=v0.1.0 GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=XJOC/marsa GH_TOKEN=... guard.sh
 #
@@ -9,6 +10,8 @@
 # GitHub shows draft releases only with write access, so the first run can miss
 # a draft. A failed question to GitHub stops the release: no answer is not "new".
 set -euo pipefail
+# shellcheck source=tools/release/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 : "${TAG:?TAG is required}" "${GITHUB_REF:?GITHUB_REF is required}" "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 refuse() {
@@ -17,6 +20,7 @@ refuse() {
 }
 
 [ "$GITHUB_REF" = refs/heads/main ] || refuse "a release is made from main only, not from $GITHUB_REF"
+read_release_notes "${TAG#v}" || refuse "the release notes of $TAG are not ready: see the line above"
 
 releases="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')"
 if grep -qxF -- "$TAG" <<< "$releases"; then

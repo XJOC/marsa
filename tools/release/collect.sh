@@ -34,18 +34,7 @@ public_key="$(sed -n 's|.*Some("\(RW[A-Za-z0-9+/]\{54\}\)").*|\1|p' "$key_file")
 [ "${#public_key}" -eq 56 ] || { echo "cannot read one minisign public key from $key_file" >&2; exit 1; }
 
 # Read before any file of the folder changes.
-notes_name="tools/release/notes/$VERSION.md"
-[ -f "$ROOT/$notes_name" ] || {
-  echo "missing $notes_name: add it in the pull request that raises the version (first line: one sentence; then the \"What's new\" points)" >&2
-  exit 1
-}
-summary="$(head -n 1 "$ROOT/$notes_name" | tr -d '\r')"
-# Without the blank lines between the first line and the points.
-points="$(tail -n +2 "$ROOT/$notes_name" | tr -d '\r' | sed '/./,$!d')"
-[[ -n "$summary" && "$summary" != "- "* && "$points" == "- "* ]] || {
-  echo "$notes_name must hold one sentence on its first line, then points that start with \"- \"" >&2
-  exit 1
-}
+read_release_notes "$VERSION" || exit 1
 
 # The platforms of this release, each one known, in the order of PLATFORMS.
 read -r -a wanted <<< "${RELEASE_PLATFORMS:-${PLATFORMS[*]}}"
