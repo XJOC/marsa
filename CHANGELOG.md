@@ -4,7 +4,111 @@ All notable changes to Marsa are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [0.3.0] - Unreleased
+## [0.4.0] - Unreleased
+
+Marsa now shows what your Laravel projects do: their databases, what `dump()`
+prints, the mail they send, and their logs. It also runs their queue and
+schedule workers. Linux and Windows stay a preview.
+
+### Added
+
+#### Database browser
+
+- A **Databases** screen in the window, and `marsa db` in the terminal, for
+  MySQL, PostgreSQL, SQLite, and Valkey. It only reads: it never changes your
+  data.
+- It opens the databases of the MySQL and PostgreSQL that Marsa runs, the
+  SQLite file of each Laravel site (`database/database.sqlite`), and each
+  Valkey database that holds keys. A stopped server shows a Start button.
+- **Tables:** find a table, then read its rows, 500 a page. Click a column to
+  sort. Press Enter on a cell to see the whole value (up to 64 KB) and copy
+  it. The Columns tab shows types, `NULL`, defaults, and keys.
+- **SQL:** write one statement and run it with Cmd or Ctrl Enter. Cancel stops
+  it in the database too. A result holds the first 1,000 rows, up to 8 MB.
+  The database itself refuses a statement that writes. What you type stays in
+  memory and is never saved to disk.
+- **Valkey keys:** find keys by name or type, then see a key's type, time to
+  live, size, and value.
+- **In the terminal:** `marsa db`, `marsa db tables`, `marsa db rows`,
+  `marsa db query`, `marsa db keys`, and `marsa db key`.
+
+#### `dump()` in the window
+
+- `dump()` and `dd()` in a PHP site now show on a new **Dumps** screen, with
+  the file, the line, and the URL, instead of in the page. Your project and
+  `php.ini` stay as they are. `dd()` leaves the page empty (HTTP 500).
+- It is on by default. The Capture switch, or `marsa dumps off`, shows dumps
+  in the page again.
+- `marsa dumps` lists the newest, `marsa dumps --follow` shows new ones as
+  they come, and `marsa dumps clear` deletes them.
+- Marsa keeps at most the last 500 dumps, in memory only. It listens on
+  `127.0.0.1:9912`. If another program holds that port, such as
+  `php artisan dump-server`, dumps show in the page.
+
+#### Mail
+
+- `marsa install mailpit` installs [Mailpit](https://github.com/axllent/mailpit)
+  1.34.0 (MIT) and runs it like a database server. The mail your project sends
+  to it stays on this computer: Marsa sets up no relay.
+- It takes mail on `127.0.0.1:2525`, Laravel's own default port, so
+  `MAIL_MAILER=smtp` in a new project's settings file is all it needs.
+- A **Mail** screen, shown once Mailpit is installed, lists the mails with the
+  number of unread ones, shows their plain text, opens their HTML in your
+  browser, and deletes them all.
+- `marsa mail`, `marsa mail show <ID>`, and `marsa mail clear`. Mailpit's own
+  page is at `http://127.0.0.1:8025`.
+
+#### Logs and workers
+
+- **Laravel's log, live.** The Logs screen has a source for each Laravel site,
+  with the time, the level, and the stack traces, and the site's page has an
+  Open log button. `marsa logs --site <name> [-f]` shows it in the terminal.
+  Marsa reads the newest `laravel*.log` in `storage/logs` (its last 1 MB), and
+  refuses a link that leads out of the site's logs.
+- **Queue and schedule workers.** `marsa queue on <site>` runs
+  `php artisan queue:work` for a Laravel site with the site's PHP, and
+  `marsa schedule on <site>` runs `schedule:work`. The site's page has a
+  Workers card with a switch, a state, and a log for each.
+  - Marsa starts them again each time it starts, and restarts one that
+    crashes. After eight restarts in a row it shows Failed: check its log,
+    then turn it off and on.
+  - A worker that exits cleanly, as after `php artisan queue:restart`, starts
+    again.
+  - If `marsad` crashes, the next start stops the workers it left running (on
+    Windows they end with it).
+
+### Changed
+
+- Release builds use link-time optimization and ship without debug symbols,
+  which makes the programs smaller. A crash report has no function names.
+
+### Fixed
+
+- MySQL, PostgreSQL, and Valkey show `starting` until they pass their start
+  check. PostgreSQL could show `running` while it still refused connections.
+- After the window loses `marsad` and finds it again, it ignores late answers
+  from the old connection.
+- A crash inside `marsad` is now written to `marsad.log`, with its message and
+  place.
+
+### Known limits
+
+- Linux and Windows are a preview: no person has tried them yet.
+- The database browser only reads. It cannot open a MySQL or PostgreSQL whose
+  `root` user has a password, and it does not show Valkey streams.
+- Only web requests send dumps. In `artisan`, `tinker`, and tests, `dump()`
+  stays in the terminal unless the shell has `VAR_DUMPER_FORMAT=server`.
+  `ray()` is not supported.
+- Each site gets at most one queue worker and one scheduler, with no extra
+  options. Horizon and Octane are not supported.
+- On Windows, turning a worker off does not stop a task it already started.
+- MySQL has no Intel Mac build after 8.4.11 (Oracle's choice).
+- The macOS programs are signed ad hoc, not notarized by Apple. The Windows
+  programs are not code-signed yet, so SmartScreen may warn.
+- Without `minisign`, the install scripts check only the SHA-256 of the
+  download, not its signature.
+
+## [0.3.0] - 2026-11-24
 
 Marsa now installs and runs your database servers, as it does PHP: no Docker,
 no Homebrew. The window has a new design, and the menu-bar icon opens a small

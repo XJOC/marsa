@@ -1,17 +1,23 @@
 # Marsa
 
-![Phase 1: 98%](https://img.shields.io/badge/Phase%201-98%25-brightgreen) ![Phase 2: 20%](https://img.shields.io/badge/Phase%202-20%25-lightgrey)
+![Phase 1: 98%](https://img.shields.io/badge/Phase%201-98%25-brightgreen) ![Phase 2: 90%](https://img.shields.io/badge/Phase%202-90%25-green)
 
 Marsa (Arabic: مرسى, "harbor") runs your PHP and Node.js projects on your
 computer as `https://<folder>.test` sites. It installs the PHP, Node.js, Composer, and Caddy
 versions you need, picks the right version for each project, and gives every
 site a trusted HTTPS certificate. It also installs and runs MySQL, PostgreSQL,
-and Valkey (a Redis-compatible server) for your projects, with no Docker. It is
-open source (Apache-2.0) and works from the terminal or from its window.
+and Valkey (a Redis-compatible server) for your projects, with no Docker, and
+shows you their data, your projects' mail, `dump()` output, and logs. It is open
+source (Apache-2.0) and works from the terminal or from its window.
 
-**Status: 0.3.0.** macOS is stable. It is tested on Apple Silicon; the Intel
+**Status: 0.4.0.** macOS is stable. It is tested on Apple Silicon; the Intel
 build passes the same automated checks. Linux and Windows are a preview: tested
 end to end on GitHub runners, not yet by a person.
+
+**New in 0.4.0:** a [database browser](#database-browser),
+[`dump()` in the window](#dumps), a [mail catcher](#mail), each site's
+[log](#logs-and-workers), and [queue and schedule workers](#logs-and-workers).
+The [changelog](CHANGELOG.md) has the details.
 
 ## Install
 
@@ -108,8 +114,9 @@ is wrong, and says how to fix it. It changes nothing.
 
 ### The window and the menu-bar icon
 
-`marsa-gui` opens Marsa's window: Home, Sites, Runtimes (PHP, Node.js,
-Composer, Caddy, and the database servers), Services, Logs, and Settings.
+`marsa-gui` opens Marsa's window: Home, Sites, Databases, Mail (once Mailpit is
+installed), Dumps, Logs, Runtimes (PHP, Node.js, Composer, Caddy, and the
+database servers), Services, and Settings.
 `marsa autostart on` starts the menu-bar icon (`marsa-tray`) when you log in.
 Click it for a small panel with your sites, your PHP version, Xdebug, and Stop
 and Quit (on Linux, a menu). Both programs are in `bin/`.
@@ -156,6 +163,61 @@ no newer Intel build. On Linux, MySQL needs `/usr/bin/xz`, and `marsa doctor`
 says if it is missing. On Windows, PostgreSQL refuses to start from an
 administrator account: use your normal user.
 
+## Database browser
+
+The window's Databases screen and `marsa db` show the databases of Marsa's
+MySQL and PostgreSQL, each Laravel site's SQLite file
+(`database/database.sqlite`), and Valkey's keys. The browser only reads: the
+database itself refuses a statement that writes.
+
+In the window: pick a source, find a table, and read its rows (500 a page,
+sorted by a click on a column) or its columns. The SQL view runs one statement
+and can cancel it; a result holds the first 1,000 rows. For Valkey, find a key
+by name or type and read its value. In the terminal:
+
+```sh
+marsa db                                     # what can be opened
+marsa db tables site/blog                    # the tables of a site's SQLite file
+marsa db rows mysql/shop orders --sort id --desc
+marsa db query postgres/app "select count(*) from users"
+marsa db keys valkey/1                       # Valkey's keys in database 1
+```
+
+It cannot open a MySQL or PostgreSQL whose `root` user has a password.
+
+## Dumps
+
+`dump()` and `dd()` in a PHP site show on the window's Dumps screen, with the
+file, the line, and the URL, instead of in the page. Your project and `php.ini`
+stay as they are. `marsa dumps` lists them (`--follow` for new ones, `clear` to
+delete them), and `marsa dumps off` shows dumps in the page again. Marsa keeps
+at most the last 500, in memory only. Only web requests send dumps: in
+`artisan`, `tinker`, and tests, `dump()` stays in the terminal unless the shell
+has `VAR_DUMPER_FORMAT=server`.
+
+## Mail
+
+```sh
+marsa install mailpit      # the mail catcher; it starts at once
+```
+
+Set `MAIL_MAILER=smtp` in a project's settings file. With Laravel's default
+`MAIL_HOST=127.0.0.1` and `MAIL_PORT=2525`, nothing else changes. The mail sent
+there stays on this computer: read it on the window's Mail screen, with
+`marsa mail` (`show <ID>` for one, `clear` to delete them), or on Mailpit's own
+page at `http://127.0.0.1:8025`.
+
+## Logs and workers
+
+Each Laravel site's log (`storage/logs`) shows live on the Logs screen, from
+the Open log button on the site's page, and with `marsa logs --site <name> -f`.
+
+`marsa queue on <name>` runs `php artisan queue:work` for a Laravel site, with
+the site's PHP, and `marsa schedule on <name>` runs `schedule:work`. The site's
+page has a switch, a state, and a log for each. Marsa starts them with itself
+and restarts one that crashes; after eight restarts in a row it shows Failed.
+`marsa queue status` shows them all.
+
 ## Which version a project gets
 
 The first match wins:
@@ -175,7 +237,7 @@ used only once it is installed: `marsa install php 8.3`.
 
 | Command | What it does |
 | --- | --- |
-| `marsa install <tool> [version]` | Install `php`, `node`, `composer`, `caddy`, `mysql`, `postgres`, or `valkey`: `8`, `8.4`, or `8.4.27`. Without a version: the newest. |
+| `marsa install <tool> [version]` | Install `php`, `node`, `composer`, `caddy`, `mysql`, `postgres`, `valkey`, or `mailpit`: `8`, `8.4`, or `8.4.27`. Without a version: the newest. |
 | `marsa runtimes [tool]` | List the installed versions and the defaults. |
 | `marsa use <php\|node> <version>` | Make an installed version the default. |
 | `marsa uninstall <tool> <version>` | Delete an installed version. Marsa refuses one that is in use. |
@@ -189,8 +251,11 @@ used only once it is installed: `marsa install php 8.3`.
 | `marsa isolate <name> <version>`, `marsa unisolate <name>` | Give a site its own PHP version, or remove it. |
 | `marsa xdebug [on\|off]` | Turn Xdebug on or off in every installed PHP. |
 | `marsa queue <on\|off> <name>`, `marsa queue status [name]` | Run `php artisan queue:work` for a Laravel site; Marsa restarts it if it crashes. `marsa schedule` does the same for `schedule:work`. |
-| `marsa services [start\|stop\|restart <id>]` | List the services (Caddy, PHP, and your database servers), or control one. |
-| `marsa logs <id> [-f]` | Show the output of a service, such as `caddy`. |
+| `marsa db [tables\|rows\|query\|keys\|key]` | Browse the databases, read-only. |
+| `marsa dumps [--follow]`, `marsa dumps <clear\|on\|off>` | Show what `dump()` printed in your sites, or switch the capture. |
+| `marsa mail`, `marsa mail <show <ID>\|clear>` | Read or delete the caught mail. |
+| `marsa services [start\|stop\|restart <id>]` | List the services (Caddy, PHP, your database servers, Mailpit, and the workers), or control one. |
+| `marsa logs <id> [-f]`, `marsa logs --site <name> [-f]` | Show the output of a service, such as `caddy`, or a Laravel site's log. |
 | `marsa daemon <start\|stop\|status>` | Control `marsad`, the program that runs in the background. |
 | `marsa autostart [on\|off]` | Start Marsa at login, or not. |
 | `marsa setup` | HTTPS and `.test` names: once, with your password. |
@@ -272,7 +337,7 @@ Marsa is a Rust workspace. Rust 1.99.1 is pinned in `rust-toolchain.toml`;
 
 ```sh
 cargo build --workspace
-cargo run --bin marsa -- --version   # prints: marsa 0.3.0
+cargo run --bin marsa -- --version   # prints: marsa 0.4.0
 ```
 
 The checks that every pull request passes:
@@ -303,7 +368,11 @@ Apache-2.0. See [`LICENSE`](LICENSE).
 ويعطي كل موقع شهادة HTTPS موثوقة. ويثبّت MySQL وPostgreSQL وValkey ويشغّلها
 بلا Docker (`marsa install mysql`). يعمل من الطرفية أو من نافذته.
 
-الإصدار 0.3.0: macOS مستقر. Linux وWindows نسخة تجريبية (preview)،
+الجديد في 0.4.0: متصفّح قواعد البيانات (للقراءة فقط)، وعرض `dump()` في
+النافذة، ومصيدة البريد (`marsa install mailpit`)، وسجل Laravel لكل موقع،
+وتشغيل `queue:work` و`schedule:work`.
+
+الإصدار 0.4.0: macOS مستقر. Linux وWindows نسخة تجريبية (preview)،
 اختُبرتا على خوادم GitHub ولم يجرّبهما شخص بعد.
 
 التثبيت على macOS وLinux: `curl -fsSL https://github.com/XJOC/marsa/releases/latest/download/install.sh | sh`
