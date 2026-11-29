@@ -381,7 +381,7 @@ fn no_rows() -> DbResult {
 #[tokio::test(start_paused = true)]
 async fn rows_no_one_reads_are_dropped_after_their_time() {
     let queries = Queries::default();
-    queries.keep(1, no_rows());
+    queries.keep(1, no_rows(), queries.closes());
     tokio::time::sleep(RESULT_KEEP - Duration::from_secs(1)).await;
     assert_eq!(queries.kept(), 1);
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -392,10 +392,24 @@ async fn rows_no_one_reads_are_dropped_after_their_time() {
 async fn only_the_newest_results_are_kept() {
     let queries = Queries::default();
     for id in 1..=KEPT_RESULTS as u64 + 1 {
-        queries.keep(id, no_rows());
+        queries.keep(id, no_rows(), queries.closes());
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     assert_eq!(queries.kept(), KEPT_RESULTS);
     assert!(queries.take(1).is_none());
     assert!(queries.take(2).is_some());
+}
+
+/// A close may come after a statement's last wait and before its rows are
+/// kept: nothing is left to cancel then.
+#[tokio::test]
+async fn rows_that_end_during_or_after_a_close_are_dropped() {
+    let queries = Queries::default();
+    let closes = queries.closes();
+    queries.close();
+    queries.keep(1, no_rows(), closes);
+    assert_eq!(queries.kept(), 0);
+    // A statement started after the close keeps its rows.
+    queries.keep(2, no_rows(), queries.closes());
+    assert_eq!(queries.kept(), 1);
 }

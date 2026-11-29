@@ -384,6 +384,8 @@ async fn start_query(
     let Json(DbQueryRequest { source, sql }) =
         body.map_err(|err| err.reject(codes::INVALID_BODY))?;
     let statement = query::one_statement(source.engine(), &sql)?;
+    // Before any wait: a close from here on drops the statement's rows.
+    let closes = daemon.db_browser().queries.closes();
     let target = match &source {
         DbSource::SiteFile { site } => query::Target::File(sqlite::site_file(&daemon, site).await?),
         DbSource::Server { server, database } => {
@@ -406,7 +408,7 @@ async fn start_query(
             let started = Instant::now();
             let (result, done) = query::run(&daemon, id, cancel, target, statement).await?;
             log(&source, "query", started, result.rows.len());
-            daemon.db_browser().queries.keep(id, result);
+            daemon.db_browser().queries.keep(id, result, closes);
             Ok(done)
         }
     };
@@ -473,29 +475,30 @@ async fn listed_database(
 async fn close(State(daemon): State<Arc<Daemon>>) -> StatusCode {
     if let Some(browser) = daemon.open_db_browser() {
         browser.close_all();
-        browser.queries.cancel_all();
-        browser.queries.drop_results();
+        browser.queries.close();
     }
     info!(request = "close", "database browser");
     StatusCode::NO_CONTENT
 }
 
 /// `work`, or `db_timeout` after [`REQUEST_LIMIT`]. A connection the work
-/// held is dropped with it. A SQLite statement that runs then still ends on
-/// the driver's own thread first: the driver does not interrupt it on drop.
+/// held is dropped with it. The driver does not interrupt a SQLite statement
+/// on drop: its connection's own limit does ([`sqlite`]).
 async fn within<T>(work: impl Future<Output = Result<T, HttpError>>) -> Result<T, HttpError> {
     tokio::time::timeout(REQUEST_LIMIT, work)
         .await
-        .unwrap_or_else(|_| {
-            Err(HttpError::new(
-                StatusCode::GATEWAY_TIMEOUT,
-                codes::DB_TIMEOUT,
-                format!(
-                    "the database did not answer within {} seconds",
-                    REQUEST_LIMIT.as_secs()
-                ),
-            ))
-        })
+        .unwrap_or_else(|_| Err(timed_out()))
+}
+
+fn timed_out() -> HttpError {
+    HttpError::new(
+        StatusCode::GATEWAY_TIMEOUT,
+        codes::DB_TIMEOUT,
+        format!(
+            "the database did not answer within {} seconds",
+            REQUEST_LIMIT.as_secs()
+        ),
+    )
 }
 
 /// The one log line of a request: what the ADR allows, and nothing more.
