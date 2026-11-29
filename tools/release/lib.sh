@@ -63,3 +63,21 @@ archive_names() {
     *) tar -tzf "$1" | sort ;;
   esac
 }
+
+# Reads tools/release/notes/<version>.md into `summary` (its first line) and
+# `points` (the "What's new" list). Says why, and fails, when the file is
+# missing or has another shape.
+read_release_notes() {
+  local name="tools/release/notes/$1.md"
+  [ -f "$ROOT/$name" ] || {
+    echo "missing $name: add it in the pull request that raises the version (first line: one sentence; then the \"What's new\" points)" >&2
+    return 1
+  }
+  summary="$(head -n 1 "$ROOT/$name" | tr -d '\r')"
+  # Without the blank lines between the first line and the points.
+  points="$(tail -n +2 "$ROOT/$name" | tr -d '\r' | sed '/./,$!d')"
+  [[ -n "$summary" && "$summary" != "- "* && "$points" == "- "* ]] || {
+    echo "$name must hold one sentence on its first line, then points that start with \"- \"" >&2
+    return 1
+  }
+}
