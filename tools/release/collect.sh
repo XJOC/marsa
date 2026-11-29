@@ -195,8 +195,11 @@ section() { printf '<details>\n<summary><b>%s</b></summary>\n\n%s\n\n</details>\
 
 {
   printf '%s\n\n' "$summary"
-  # GitHub puts "user-content-" before the id of the anchor below.
-  printf '**⬇ Download:** the buttons are at the [bottom of this page](#user-content-download).\n\n'
+  # GitHub puts "user-content-" before the id of the anchor below. Keep the
+  # %2D: for a plain "-", the script of the release page finds the anchor and
+  # stops the scroll, so a click moves nothing. The browser reads %2D as "-";
+  # the script does not.
+  printf '%s\n\n' '**⬇ Download:** the buttons are at the [bottom of this page](#user%2Dcontent%2Ddownload).'
   section "Install with one command" "$install"
   section "What's new in $VERSION" "$points"$'\n\n'"$links"
   section "Requirements" "$requirements"
