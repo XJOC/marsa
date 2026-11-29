@@ -885,6 +885,34 @@ async fn a_count_past_its_limit_stops_and_the_page_comes_with_the_estimate() {
     assert!(started.elapsed() < REQUEST_LIMIT, "{:?}", started.elapsed());
 }
 
+/// A view whose first row never comes.
+const SILENT_VIEW: &str = "CREATE TABLE n (i INTEGER);\
+     INSERT INTO n (i) WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 2000) \
+     SELECT i FROM r;\
+     CREATE VIEW silent AS SELECT count(*) AS c FROM n a, n b, n c, n d;";
+
+/// Takes the real [`REQUEST_LIMIT`]. While the read runs it holds the file's
+/// shared lock, so a write only works once SQLite stopped it.
+#[tokio::test]
+async fn a_page_past_its_limit_stops_the_statement_in_sqlite() {
+    let app = App::new();
+    let file = make_file(&app.site("blog").await, SILENT_VIEW).await;
+    let (status, json) = page(&app, "silent", json!({})).await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{json}");
+    assert_eq!(json["error"]["code"], "db_timeout");
+    let mut writer = SqliteConnectOptions::new()
+        .filename(&file)
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO n (i) VALUES (0)")
+        .execute(&mut writer)
+        .await
+        .expect("the statement past its limit still holds the file");
+    writer.close().await.unwrap();
+}
+
 /// `COUNT(*)` of a whole table is one step of SQLite's machine, which the
 /// progress handler cannot stop: the statement must walk the rows.
 #[tokio::test]

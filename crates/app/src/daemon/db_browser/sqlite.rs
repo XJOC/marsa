@@ -32,7 +32,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Connection, Row};
 use tokio_stream::StreamExt;
 
-use super::{COUNT_LIMIT, catalog, rows, unavailable};
+use super::{COUNT_LIMIT, REQUEST_LIMIT, catalog, rows, timed_out, unavailable};
 use crate::daemon::http::routes::HttpError;
 use crate::daemon::state::Daemon;
 
@@ -169,19 +169,29 @@ const SQLITE_INTERRUPT: i32 = 9;
 
 /// Opens `file`, runs `work` on it, and closes it before the answer, so
 /// the file is free again at once, whatever `work` returned.
+///
+/// SQLite interrupts what still runs [`REQUEST_LIMIT`] from now, also when
+/// the request that waited for it is gone: the statement stops, and the file
+/// is free. `work` gets that deadline, for a handler of its own.
 async fn with_file<T>(
     file: &Path,
-    work: impl AsyncFnOnce(&mut SqliteConnection) -> Result<T, HttpError>,
+    work: impl AsyncFnOnce(&mut SqliteConnection, Instant) -> Result<T, HttpError>,
 ) -> Result<T, HttpError> {
+    let deadline = Instant::now() + REQUEST_LIMIT;
     let mut connection = open(file).await?;
-    let result = work(&mut connection).await;
+    interrupt_unless(&mut connection, move || Instant::now() < deadline).await?;
+    let result = work(&mut connection, deadline).await;
     let _ = connection.close().await;
-    result
+    match result {
+        // The interrupt may arrive before the request's own timer fires.
+        Err(_) if Instant::now() >= deadline => Err(timed_out()),
+        result => result,
+    }
 }
 
 /// The tables and views of `file`.
 pub(super) async fn tables(file: PathBuf) -> Result<DbTables, HttpError> {
-    with_file(&file, async |connection| read_tables(connection).await).await
+    with_file(&file, async |connection, _| read_tables(connection).await).await
 }
 
 async fn read_tables(connection: &mut SqliteConnection) -> Result<DbTables, HttpError> {
@@ -207,7 +217,7 @@ async fn read_columns(
 
 /// `POST /v1/db/table` for a site's file.
 pub(super) async fn table(file: PathBuf, table: DbTableRef) -> Result<DbTable, HttpError> {
-    with_file(&file, async |connection| {
+    with_file(&file, async |connection, _| {
         let (_, columns, _) = read_columns(connection, &table).await?;
         Ok(DbTable { columns })
     })
@@ -216,7 +226,7 @@ pub(super) async fn table(file: PathBuf, table: DbTableRef) -> Result<DbTable, H
 
 /// `POST /v1/db/rows` for a site's file: one page, read row by row.
 pub(super) async fn page(file: PathBuf, request: DbRowsRequest) -> Result<DbPage, HttpError> {
-    with_file(&file, async |connection| {
+    with_file(&file, async |connection, deadline| {
         let (info, columns, key) = read_columns(connection, &request.table).await?;
         rows::check_sort(&columns, request.sort.as_ref())?;
         let sql = db_browser::page_sql(
@@ -241,7 +251,7 @@ pub(super) async fn page(file: PathBuf, request: DbRowsRequest) -> Result<DbPage
         }
         let seen = request.offset.saturating_add(found.len() as u64);
         let total = if request.count {
-            count(connection, &request.table)
+            count(connection, &request.table, deadline)
                 .await?
                 .unwrap_or_else(|| rows::estimated(info.estimate, seen))
         } else {
@@ -258,15 +268,17 @@ pub(super) async fn page(file: PathBuf, request: DbRowsRequest) -> Result<DbPage
     .await
 }
 
-/// The exact number of rows, or `None` past [`COUNT_LIMIT`], when SQLite
-/// interrupts the count. Last on the connection: the limit stays on it.
+/// The exact number of rows, or `None` past [`COUNT_LIMIT`] or the
+/// request's `deadline`, when SQLite interrupts the count. Last on the
+/// connection: the limit stays on it.
 async fn count(
     connection: &mut SqliteConnection,
     table: &DbTableRef,
+    deadline: Instant,
 ) -> Result<Option<DbTotal>, HttpError> {
     let sql = db_browser::count_sql(Engine::Sqlite, table).map_err(rows::sql_error)?;
-    let started = Instant::now();
-    interrupt_unless(connection, move || started.elapsed() < COUNT_LIMIT).await?;
+    let end = deadline.min(Instant::now() + COUNT_LIMIT);
+    interrupt_unless(connection, move || Instant::now() < end).await?;
     let counted = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
         .fetch_one(connection)
         .await;
@@ -285,7 +297,7 @@ async fn count(
 /// `POST /v1/db/cell` for a site's file: the whole value, up to
 /// `VALUE_BYTES`, by the row's primary key, whose values are bound.
 pub(super) async fn cell(file: PathBuf, request: DbCellRequest) -> Result<DbValue, HttpError> {
-    with_file(&file, async |connection| {
+    with_file(&file, async |connection, _| {
         let (_, columns, key) = read_columns(connection, &request.table).await?;
         rows::check_cell(Engine::Sqlite, &columns, &key, &request)?;
         let sql =

@@ -62,6 +62,8 @@ struct Inner {
     /// The statements that run, by job id: their cancel, and how to stop
     /// them in the database once they are connected.
     running: HashMap<u64, (CancellationToken, Option<Stop>)>,
+    /// How many times the browser was closed.
+    closes: u64,
 }
 
 /// How to stop a statement inside its database.
@@ -96,12 +98,21 @@ impl Queries {
         self.lock().busy.retain(|busy| busy != source);
     }
 
+    /// The closes so far, for [`Queries::keep`].
+    pub(super) fn closes(&self) -> u64 {
+        self.lock().closes
+    }
+
     /// Keeps the rows of job `id` for [`RESULT_KEEP`], then drops them, even
     /// if no other request ever comes. Past [`KEPT_RESULTS`], the oldest
-    /// rows go at once.
-    pub(super) fn keep(&self, id: u64, result: DbResult) {
+    /// rows go at once. Not kept if the browser was closed since `closes` was
+    /// read: a statement may end while the close runs, past its cancel.
+    pub(super) fn keep(&self, id: u64, result: DbResult, closes: u64) {
         {
             let mut inner = self.lock();
+            if inner.closes != closes {
+                return;
+            }
             inner.results.insert(id, (result, Instant::now()));
             if inner.results.len() > KEPT_RESULTS {
                 let oldest = inner.results.iter().min_by_key(|(_, (_, ended))| *ended);
@@ -129,10 +140,6 @@ impl Queries {
         self.lock().results.len()
     }
 
-    pub(super) fn drop_results(&self) {
-        self.lock().results.clear();
-    }
-
     /// The cancel of statement `id`. Made before its job is visible, so that
     /// a cancel that comes before the statement starts is not lost.
     pub(super) fn register(&self, id: u64) -> CancellationToken {
@@ -158,9 +165,12 @@ impl Queries {
         }
     }
 
-    /// Cancels every statement that runs.
-    pub(super) fn cancel_all(&self) {
-        for (token, _) in self.lock().running.values() {
+    /// Cancels every statement that runs and drops every kept row.
+    pub(super) fn close(&self) {
+        let mut inner = self.lock();
+        inner.closes += 1;
+        inner.results.clear();
+        for (token, _) in inner.running.values() {
             token.cancel();
         }
     }
