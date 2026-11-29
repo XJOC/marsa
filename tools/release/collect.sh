@@ -9,6 +9,14 @@
 # names the platforms the release holds (default: all five); the archives of
 # the others are dropped. Afterwards the folder holds exactly the files of the
 # release: those archives, install.sh, install.ps1, and SHA256SUMS.
+#
+# The pull request that raises the version adds tools/release/notes/<version>.md:
+# the first line is one sentence about the release, the rest are the "What's
+# new" points, each starting with "- ".
+#
+# With GITHUB_REPOSITORY (and a GH_TOKEN for gh), the notes link the changes
+# since the last published release. GITHUB_SHA and GITHUB_RUN_ID too: they
+# name the commit and the workflow run.
 set -euo pipefail
 # shellcheck source=tools/release/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -24,6 +32,20 @@ case "$NOTES" in /*) ;; *) NOTES="$PWD/$NOTES" ;; esac
 key_file="$ROOT/crates/core/src/installer/manifest.rs"
 public_key="$(sed -n 's|.*Some("\(RW[A-Za-z0-9+/]\{54\}\)").*|\1|p' "$key_file")"
 [ "${#public_key}" -eq 56 ] || { echo "cannot read one minisign public key from $key_file" >&2; exit 1; }
+
+# Read before any file of the folder changes.
+notes_name="tools/release/notes/$VERSION.md"
+[ -f "$ROOT/$notes_name" ] || {
+  echo "missing $notes_name: add it in the pull request that raises the version (first line: one sentence; then the \"What's new\" points)" >&2
+  exit 1
+}
+summary="$(head -n 1 "$ROOT/$notes_name" | tr -d '\r')"
+# Without the blank lines between the first line and the points.
+points="$(tail -n +2 "$ROOT/$notes_name" | tr -d '\r' | sed '/./,$!d')"
+[[ -n "$summary" && "$summary" != "- "* && "$points" == "- "* ]] || {
+  echo "$notes_name must hold one sentence on its first line, then points that start with \"- \"" >&2
+  exit 1
+}
 
 # The platforms of this release, each one known, in the order of PLATFORMS.
 read -r -a wanted <<< "${RELEASE_PLATFORMS:-${PLATFORMS[*]}}"
@@ -61,36 +83,7 @@ done
 cat ./*.sha256 | sort -k2 > SHA256SUMS
 rm ./*.sha256 ./BUILD-INFO-*.txt
 
-# The programs, as the first archive of the release lists them.
-set_platform "${released[0]}"
-programs=""
-tray=""
-while read -r name; do
-  programs="$programs\`$name\`, "
-  if [ "$name" = marsa-tray ]; then
-    tray=" \`marsa-tray\` also needs GTK 3 and AppIndicator: \`sudo apt install libgtk-3-0 libayatana-appindicator3-1\` on Debian and Ubuntu."
-  fi
-done < <(archive_names "$ARCHIVE" | grep '^marsa' | sed 's/\.exe$//')
-
-# One line per system in the release, and one for those left out.
 has() { [[ " ${released[*]} " == *" $1"* ]]; }
-systems=()
-lines=""
-if has darwin-; then
-  systems+=(macOS)
-  lines+="- **macOS** (\`darwin-arm64\` for Apple Silicon, \`darwin-x64\` for Intel): the programs are ad-hoc signed, not notarized by Apple. Download the archive with \`curl\`. A browser marks its downloads as quarantined, and macOS may then refuse to run them."$'\n'
-fi
-if has linux-; then
-  systems+=(Linux)
-  lines+="- **Linux** (\`linux-x64\`, \`linux-arm64\`): Preview: tested end to end on GitHub runners, not yet by a person. Needs glibc $glibc or newer. \`marsa-gui\` needs a desktop session (X11 or Wayland) with Vulkan or OpenGL.$tray"$'\n'
-fi
-if has windows-; then
-  lines+="- **Windows** (\`windows-x64\`): Preview: tested end to end on GitHub runners, not yet by a person. The programs are not code-signed yet, so SmartScreen may warn."$'\n'
-fi
-left_out=()
-for family in macOS:darwin- Linux:linux- Windows:windows-; do
-  if ! has "${family#*:}"; then left_out+=("${family%%:*}"); fi
-done
 # "A", "A and B", or "A, B, and C".
 join_and() {
   case "$#" in
@@ -99,65 +92,139 @@ join_and() {
     *) printf '%s, %s, and %s' "$1" "$2" "$3" ;;
   esac
 }
-if [ "${#left_out[@]}" -gt 0 ]; then
-  lines+="- Not in this release: $(join_and "${left_out[@]}"). The workflow builds them, but they are not released yet."$'\n'
-fi
-install=""
-if [ "${#systems[@]}" -gt 0 ]; then
-  install="## Install on ${systems[0]}${systems[1]:+ or ${systems[1]}}
+download="https://github.com/XJOC/marsa/releases/download/v$VERSION"
+
+# The commands of the install scripts, for the systems in the release.
+unix=()
+if has darwin-; then unix+=(Mac); fi
+if has linux-; then unix+=(Linux); fi
+install="The command downloads the right file, checks it, and installs it."
+if [ "${#unix[@]}" -gt 0 ]; then
+  install+="
+
+**${unix[0]}${unix[1]:+ or ${unix[1]}}** (Terminal):
 
 \`\`\`sh
-curl -fsSL https://github.com/XJOC/marsa/releases/download/v$VERSION/install.sh | MARSA_VERSION=$VERSION sh
-\`\`\`
-
-The script installs for your user only, without \`sudo\`, and edits no shell file. It checks the SHA-256 of the archive before it unpacks it, and the signature below if \`minisign\` is installed.
-"
+curl -fsSL $download/install.sh | MARSA_VERSION=$VERSION sh
+\`\`\`"
+  rights="\`sudo\`"
+  paths=" On $(join_and "${unix[@]}") it edits no shell file."
+else
+  rights="admin rights"
+  paths=""
 fi
 if has windows-; then
-  install+="${install:+
-}## Install on Windows
+  install+="
 
-In PowerShell:
+**Windows** (PowerShell):
 
 \`\`\`powershell
-\$env:MARSA_VERSION = '$VERSION'; irm https://github.com/XJOC/marsa/releases/download/v$VERSION/install.ps1 | iex
-\`\`\`
+\$env:MARSA_VERSION = '$VERSION'; irm $download/install.ps1 | iex
+\`\`\`"
+  if [ "${#unix[@]}" -gt 0 ]; then rights+=" or admin rights"; fi
+  paths+=" On Windows it adds Marsa to your user PATH."
+fi
+install+="
 
-The script installs for your user only, without admin rights. It checks the SHA-256 of the archive before it unpacks anything, and the signature below if \`minisign\` is installed. It puts Marsa in your user PATH.
-"
+The script installs for your user only, without $rights. It checks the SHA-256 of the archive before it unpacks it, and the signature if \`minisign\` is installed.$paths"
+
+# The previous release: the highest published stable version below this one.
+# Drafts, pre-releases, and the runtime releases (php-*, valkey-*) do not
+# count. Without an answer from GitHub, the link is left out.
+links="[Changelog](https://github.com/XJOC/marsa/blob/main/CHANGELOG.md)"
+if [ -n "${GITHUB_REPOSITORY:-}" ]; then
+  if tags="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select((.draft or .prerelease) | not) | .tag_name')"; then
+    base="${VERSION%%-*}"
+    previous="$({ sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\)$/\1/p' <<< "$tags"; echo "$base"; } |
+      sort -uV | awk -v base="$base" '$0 == base { found = last } { last = $0 } END { print found }')"
+    if [ -n "$previous" ]; then
+      links+=" · [All changes since $previous](https://github.com/XJOC/marsa/compare/v$previous...v$VERSION)"
+    fi
+  else
+    echo "cannot list the releases: the notes link no changes since the previous one" >&2
+  fi
 fi
 
-# 0.1.1-rc.1 is a pre-release; 0.1.1 is not.
-kind=""
-if [[ "$VERSION" == *-* ]]; then kind=", a pre-release"; fi
+# One line per system in the release, and one for those left out.
+requirements="- **All systems:** keep the programs from the archive together in one folder. They find each other by folder."
+if has darwin-; then
+  requirements+=$'\n'"- **macOS:** the programs are ad-hoc signed, not notarized by Apple."
+fi
+if has windows-; then
+  requirements+=$'\n'"- **Windows (preview):** tested end to end on GitHub runners, not yet by a person. The programs are not code-signed yet, so SmartScreen may warn."
+fi
+if has linux-; then
+  # marsa-tray ships when the build made it, so the first Linux archive says
+  # whether its libraries are needed.
+  tray=""
+  for platform in "${released[@]}"; do
+    [[ "$platform" == linux-* ]] || continue
+    set_platform "$platform"
+    # Saved first: `grep -q` would close the pipe early (see is_adhoc_signed).
+    names="$(archive_names "$ARCHIVE")"
+    if grep -qx marsa-tray <<< "$names"; then
+      tray=" \`marsa-tray\` also needs GTK 3 and AppIndicator: \`sudo apt install libgtk-3-0 libayatana-appindicator3-1\` on Debian and Ubuntu."
+    fi
+    break
+  done
+  requirements+=$'\n'"- **Linux (preview):** tested end to end on GitHub runners, not yet by a person. Needs glibc $glibc or newer. \`marsa-gui\` needs a desktop session (X11 or Wayland) with Vulkan or OpenGL.$tray"
+fi
+left_out=()
+for family in macOS:darwin- Linux:linux- Windows:windows-; do
+  if ! has "${family#*:}"; then left_out+=("${family%%:*}"); fi
+done
+if [ "${#left_out[@]}" -gt 0 ]; then
+  requirements+=$'\n'"- Not in this release: $(join_and "${left_out[@]}"). The workflow builds them, but they are not released yet."
+fi
 
-cat > "$NOTES" << EOF
-Marsa $VERSION$kind. Built from commit ${GITHUB_SHA:-unknown} in
-${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}.
-
-$install
-## Archives
-
-One archive per system. Each holds ${programs}\`LICENSE\`, and \`BUILD-INFO.txt\` in one flat folder. Keep the programs together: they find each other by folder.
-
-$lines
-## Checksums and signature
-
-\`SHA256SUMS\` lists the sha256 of every archive, of \`install.sh\`, and of \`install.ps1\`. \`SHA256SUMS.minisig\` is its [minisign](https://jedisct1.github.io/minisign/) signature. The owner makes it on their own machine, and the secret key is never in CI:
-
-\`\`\`sh
-minisign -S -s ~/.minisign/marsa-runtimes.key -m SHA256SUMS -t "marsa release v$VERSION"
-\`\`\`
-
-To check it (the trusted comment must start with \`marsa release v$VERSION\`):
+built="Built from commit ${GITHUB_SHA:-unknown}."
+if [ -n "${GITHUB_SHA:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+  repo="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY"
+  built="Built from commit [${GITHUB_SHA:0:7}]($repo/commit/$GITHUB_SHA) by [this workflow run]($repo/actions/runs/$GITHUB_RUN_ID)."
+fi
+verify="\`SHA256SUMS\` lists the checksum of every archive and install script. \`SHA256SUMS.minisig\` is its [minisign](https://jedisct1.github.io/minisign/) signature. The trusted comment must start with \`marsa release v$VERSION\`:
 
 \`\`\`sh
 minisign -V -P $public_key -m SHA256SUMS
 \`\`\`
 
-\`\`\`
-$(cat SHA256SUMS)
-\`\`\`
-EOF
+$built"
+
+# One row of the download table: the computer, the button's text for screen
+# readers, and the text on the button.
+row() {
+  printf '| %s | [![%s](https://img.shields.io/badge/Download-%s-2563eb?style=for-the-badge)](%s/%s) |\n' \
+    "$1" "$2" "$3" "$download" "$ARCHIVE"
+}
+# A folded section. The blank lines let GitHub render the Markdown inside.
+section() { printf '<details>\n<summary><b>%s</b></summary>\n\n%s\n\n</details>\n\n' "$1" "$2"; }
+
+{
+  printf '%s\n\n' "$summary"
+  section "Install with one command" "$install"
+  section "What's new in $VERSION" "$points"$'\n\n'"$links"
+  section "Requirements" "$requirements"
+  section "Verify your download" "$verify"
+  if has darwin-; then
+    section "Which Mac do I have?" 'Open the Apple menu, then **About This Mac**. "Chip: Apple M…" means Apple chip. "Processor: Intel" means Intel.'
+  fi
+  printf '## ⬇ Download\n\n'
+  if has darwin-; then
+    printf '> **On a Mac?** Use the command in **Install with one command** above, not the button. Marsa is not signed by Apple yet, so macOS may refuse to open a file you download in a browser.\n\n'
+  fi
+  printf '| Your computer | Download |\n| --- | --- |\n'
+  # The order of the table, most common computers first.
+  for platform in darwin-arm64 darwin-x64 windows-x64 linux-x64 linux-arm64; do
+    has "$platform" || continue
+    set_platform "$platform"
+    case "$platform" in
+      darwin-arm64) row "**Mac** with an Apple chip (M1 or newer)" "Download for Mac, Apple chip" Apple_chip ;;
+      darwin-x64) row "**Mac** with an Intel processor" "Download for Mac, Intel" Intel ;;
+      windows-x64) row "**Windows** (preview)" "Download for Windows" Windows ;;
+      linux-x64) row "**Linux** on a normal PC (preview)" "Download for Linux" Linux ;;
+      linux-arm64) row "**Linux** on ARM, such as Raspberry Pi 4 or 5 (preview)" "Download for Linux ARM" Linux_ARM ;;
+    esac
+  done
+} > "$NOTES"
 
 cat SHA256SUMS
