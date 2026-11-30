@@ -131,6 +131,20 @@ fn refused(said: String) -> HttpError {
     err
 }
 
+/// Valkey's word for a read of a key that is no longer of the type `TYPE`
+/// said it was: the key was replaced by one of another type between the
+/// commands.
+const WRONG_TYPE: &str = "WRONGTYPE";
+
+/// Whether `err` is Valkey refusing a read because the key changed its
+/// type between the commands: what was read of it is not its value, so the
+/// answer is that the key is gone, as an expired one is.
+fn replaced(err: &HttpError) -> bool {
+    err.detail
+        .as_deref()
+        .is_some_and(|said| said.starts_with(WRONG_TYPE))
+}
+
 /// The port of the Valkey this daemon runs, once it took commands.
 fn port(daemon: &Daemon) -> Result<u16, HttpError> {
     if daemon.shutdown().is_cancelled() {
@@ -385,14 +399,28 @@ async fn detail(conn: &mut Conn, key: &str) -> Result<DbKeyDetail, HttpError> {
     Ok(DbKeyDetail { ttl, value })
 }
 
-/// The start of a string, and its whole length.
+/// The start of a string, and its whole length. A key replaced by one of
+/// another type between the commands, or none at the range read, is gone:
+/// the collections say so through the `-2` of the TTL read last
+/// ([`replaced`]).
 async fn string(conn: &mut Conn, key: &str) -> Result<DbCell, HttpError> {
-    let length = conn.count(KeyCommand::StrLen(key)).await?;
-    let Reply::Bulk(mut start) = conn.ask(KeyCommand::GetRange(key)).await? else {
-        return Err(unavailable("GETRANGE did not answer a string".to_owned()));
+    let length = match conn.count(KeyCommand::StrLen(key)).await {
+        Ok(length) => length,
+        Err(err) if replaced(&err) => return Err(gone()),
+        Err(err) => return Err(err),
     };
-    start.len = start.len.max(length);
-    Ok(bulk_cell(&start))
+    match conn.ask(KeyCommand::GetRange(key)).await {
+        Ok(Reply::Bulk(mut start)) => {
+            start.len = start.len.max(length);
+            Ok(bulk_cell(&start))
+        }
+        // No such key when it was read.
+        Ok(Reply::Null) => Err(gone()),
+        // The key was replaced by one of another type between the reads.
+        Err(err) if replaced(&err) => Err(gone()),
+        Err(err) => Err(err),
+        Ok(_) => Err(unavailable("GETRANGE did not answer a string".to_owned())),
+    }
 }
 
 fn cells(mut bulks: Vec<Bulk>) -> Vec<DbCell> {

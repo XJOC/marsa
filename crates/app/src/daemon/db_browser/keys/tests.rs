@@ -480,6 +480,37 @@ async fn a_key_that_is_gone_is_not_found() {
     assert_eq!(vk.closed.load(Ordering::SeqCst), 0);
 }
 
+/// A string whose key was replaced by one of another type between the
+/// commands, or that no key answered, is gone, as the collections' last TTL
+/// read says: what was read of it is never shown as its value.
+#[tokio::test]
+async fn a_string_that_changed_between_the_reads_is_gone() {
+    let wrong = b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n".to_vec();
+    let vk = valkey(move |words| match words {
+        ["TYPE", key] => Some(status(match *key {
+            "swapped-strlen" | "swapped-range" | "null-range" => "string",
+            _ => "none",
+        })),
+        // Replaced between `TYPE` and `STRLEN`.
+        ["STRLEN", "swapped-strlen"] => Some(wrong.clone()),
+        ["STRLEN", _] => Some(integer(5)),
+        // Replaced between `STRLEN` and `GETRANGE`, and no key there.
+        ["GETRANGE", "swapped-range", ..] => Some(wrong.clone()),
+        ["GETRANGE", "null-range", ..] => Some(b"$-1\r\n".to_vec()),
+        ["GETRANGE", ..] => Some(string("Marsa")),
+        _ => None,
+    })
+    .await;
+    for key in ["swapped-strlen", "swapped-range", "null-range"] {
+        let (status, json) = vk.key(key).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{key}: {json}");
+        assert_eq!(json["error"]["code"], "db_key_not_found", "{key}");
+    }
+    // Three answers of a healthy connection: it stays.
+    assert_eq!(vk.opened.load(Ordering::SeqCst), 1);
+    assert_eq!(vk.closed.load(Ordering::SeqCst), 0);
+}
+
 /// A long string keeps its first 64 KiB, and a long element its first 8 KiB;
 /// a collection its first 500 elements.
 #[tokio::test]
