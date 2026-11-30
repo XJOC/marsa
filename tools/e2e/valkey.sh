@@ -332,11 +332,16 @@ tink() {
   cat "$APP/storage/marsa-e2e.txt" 2>/dev/null || true
 }
 
-# $1: the redis client. The cache store and the queue, end to end.
+# $1: the redis client; $2: its class. The cache store and the queue, end to
+# end.
 laravel_pass() {
-  local client=$1
+  local client=$1 class=$2
   step "Laravel with $client"
   envset REDIS_CLIENT "$client"
+  # Without this a pass could go through another store or client and still
+  # succeed: Laravel's defaults are the database store and phpredis.
+  [ "$(tink "" "implode(' ', [config('cache.default'), config('queue.default'), get_class(Illuminate\Support\Facades\Redis::connection()->client())])")" = "redis redis $class" ] ||
+    fail "$client: the app does not use Redis through $class"
   [ "$(tink "cache()->put('marsa-e2e', 'kept-$client', 600)" "cache()->get('marsa-e2e') ?? ''")" = "kept-$client" ] ||
     fail "$client: the cache put and get"
   rm -f "$APP/storage/marsa-e2e-job-$client.txt"
@@ -346,12 +351,13 @@ laravel_pass() {
   [ "$(cat "$APP/storage/marsa-e2e-job-$client.txt" 2>/dev/null || true)" = processed ] ||
     fail "$client: the worker did not run the job"
   run artisan cache:clear
-  [ "$(tink "" "cache()->get('marsa-e2e') ?? ''")" = "" ] || fail "$client: cache:clear left the value"
+  # A default, not an empty answer: a tinker that failed answers nothing.
+  [ "$(tink "" "cache()->get('marsa-e2e', 'gone')")" = gone ] || fail "$client: cache:clear left the value"
 }
 
-laravel_pass phpredis
+laravel_pass phpredis Redis
 run "$PHP" "$COMPOSER" require predis/predis --no-interaction --working-dir="$APP"
-laravel_pass predis
+laravel_pass predis 'Predis\Client'
 
 step "a stop and a start: the value Laravel cached is still there"
 [ "$(tink "cache()->put('marsa-e2e-laravel', 'persistent', 600)" "'stored'")" = stored ] ||
