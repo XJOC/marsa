@@ -290,7 +290,9 @@ envset QUEUE_CONNECTION redis
 envset REDIS_HOST 127.0.0.1
 envset REDIS_PORT "$PORT"
 
-# A queued job that leaves its mark. PSR-4 finds the class: no dump-autoload.
+# A queued job that leaves its mark. The folder is not in a fresh app. PSR-4
+# finds the class: no dump-autoload.
+mkdir -p "$APP/app/Jobs"
 cat >"$APP/app/Jobs/MarsaE2eJob.php" <<'EOF'
 <?php
 
