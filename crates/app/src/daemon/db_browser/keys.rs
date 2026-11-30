@@ -399,10 +399,10 @@ async fn detail(conn: &mut Conn, key: &str) -> Result<DbKeyDetail, HttpError> {
     Ok(DbKeyDetail { ttl, value })
 }
 
-/// The start of a string, and its whole length. A key replaced by one of
-/// another type between the commands, or none at the range read, is gone:
-/// the collections say so through the `-2` of the TTL read last
-/// ([`replaced`]).
+/// The start of a string, and its whole length. A key that answers `Null`, or
+/// that [`replaced`] says changed its type between the commands, is gone. One
+/// that only expired answers an empty string here, and `-2` to the TTL read
+/// last.
 async fn string(conn: &mut Conn, key: &str) -> Result<DbCell, HttpError> {
     let length = match conn.count(KeyCommand::StrLen(key)).await {
         Ok(length) => length,
