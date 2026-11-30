@@ -3,8 +3,10 @@ name: valkey-e2e
 # Valkey 8.1 as a service of marsad, with a real server (ADR 0023): the
 # start on 127.0.0.1 only, the idle memory, the access rules
 # (CONFIG SET dir and dbfilename, DEBUG, and MODULE LOAD refused over TCP),
-# phpredis, SHUTDOWN SAVE at the stop and the data at the next start, the
-# refusals, the start with marsad, and an orphan stopped with SIGTERM.
+# phpredis, a Laravel app whose cache and queue go through the server once
+# with phpredis and once with predis, SHUTDOWN SAVE at the stop and the data
+# at the next start, the refusals, the start with marsad, and an orphan
+# stopped with SIGTERM.
 # tools/e2e/valkey.sh unpacks the archive given and runs every marsa command
 # with --data-dir in a new folder. No sudo. It is not part of the tests that
 # `cargo nextest` runs.
@@ -87,7 +89,10 @@ jobs:
         # static musl builds for Linux (x64 and arm64).
         os: [macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # 45: the Laravel app of the last section adds a `composer
+    # create-project` (a few minutes on the slower runners) to the build and
+    # the script's own checks.
+    timeout-minutes: 45
     steps:
       # The job runs downloaded programs: no token is left in .git.
       - uses: actions/checkout@v5
