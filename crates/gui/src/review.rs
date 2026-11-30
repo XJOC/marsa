@@ -84,6 +84,7 @@ impl ReviewAids {
         crate::measure::fill(model, plan);
         let mut run = crate::measure::Run::new(plan);
         run.open_table(model);
+        run.open_keys(model);
         self.measure = Some(run);
     }
 

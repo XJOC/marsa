@@ -370,6 +370,7 @@ mod tests {
             sql: 0,
             typing: 0,
             table: 0,
+            keys: 0,
         };
         let measured = app(&ctx, dir.path(), Prefs::default()).measuring(plan);
         assert!(measured.model.is_connected());
