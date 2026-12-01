@@ -143,6 +143,13 @@ mod tests {
         }
     }
 
+    /// `marsad` makes a file in `shims/` for each name the shim answers to.
+    #[test]
+    fn marsad_makes_every_tool_name() {
+        let names = ShimName::ALL.map(ShimName::name);
+        assert_eq!(names, marsa_core::data_dir::TOOL_SHIMS);
+    }
+
     #[test]
     fn every_client_name_is_its_client() {
         for (text, program, server) in [
