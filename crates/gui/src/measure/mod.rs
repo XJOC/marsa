@@ -18,6 +18,12 @@
 //! `table=100000` opens a made-up table of that many rows in Databases and
 //! walks its pages (see `table`).
 //!
+//! `keys=5000` opens the keys of a made-up Valkey of that many keys (see
+//! `keys`): the list reads page by page to the window's limit, then the
+//! largest string and the largest collection a key may hold, opened with
+//! the value pane and moved between twenty times, before the screen is
+//! left again.
+//!
 //! `sql=5000,type=200` shows only the SQL editor, with a made-up text of
 //! 5000 lines. After the idle time it clicks into the middle line, types
 //! one character a frame, 200 times, and logs the resident memory before
@@ -38,9 +44,10 @@ use marsa_core::types::{
     RuntimeVersions, ServiceId, ServiceState, ServiceStatus, Site, SiteKind, SiteList, Source,
 };
 
-use crate::bridge::Command;
+use crate::bridge::{Command, DbCommand};
 use crate::model::{Action, DbAction, Effect, LogSource, Model, Route, Update};
 
+mod keys;
 mod table;
 use crate::widgets::editor::buffer::{Buffer, Pos};
 
@@ -57,6 +64,9 @@ const IDLE: Duration = Duration::from_secs(60);
 const SCROLL_STEP: f32 = 300.0;
 /// Where the pointer is while the wheel turns: over the list, at 1120 by 720.
 const SCROLL_AT: (f32, f32) = (700.0, 400.0);
+/// How long the window rests after leaving the screen, before its memory
+/// is read (a walk of a made-up source, `table` or `keys`).
+const AFTER_LEAVING: Duration = Duration::from_secs(3);
 
 /// What to measure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +91,9 @@ pub struct Plan {
     /// How many rows the made-up table has; with any, the window opens it
     /// in Databases and walks its pages.
     pub table: u64,
+    /// How many keys the made-up Valkey holds; with any, the window opens
+    /// its keys in Databases and walks them (see `keys`).
+    pub keys: usize,
 }
 
 /// Why the mode cannot start.
@@ -133,6 +146,7 @@ fn parse(text: &str) -> Option<Plan> {
         sql: 0,
         typing: 0,
         table: 0,
+        keys: 0,
     };
     for part in text.split(',').filter(|part| !part.trim().is_empty()) {
         let (key, value) = part.split_once('=')?;
@@ -146,6 +160,7 @@ fn parse(text: &str) -> Option<Plan> {
             "sql" => plan.sql = usize::try_from(value).ok()?,
             "type" => plan.typing = u32::try_from(value).ok()?,
             "table" => plan.table = value,
+            "keys" => plan.keys = usize::try_from(value).ok()?,
             _ => return None,
         }
     }
@@ -378,6 +393,17 @@ pub struct Run {
     wanted: Option<Action>,
     /// The pages the made-up source gave: the walk reached them.
     pages_read: u64,
+    /// The values the made-up Valkey gave: the opens that reached the
+    /// window.
+    values_read: u32,
+    /// The resident memory when the keys list was full, in KiB: what
+    /// leaving the screen is measured against.
+    rss_list_kib: Option<u64>,
+    /// The resident memory after the second open of the keys walk, and
+    /// after the last, in KiB: their difference is the growth between
+    /// visits.
+    rss_second_visit_kib: Option<u64>,
+    rss_last_visit_kib: Option<u64>,
 }
 
 impl Run {
@@ -423,11 +449,25 @@ impl Run {
             rss_left_kib: None,
             wanted: None,
             pages_read: 0,
+            values_read: 0,
+            rss_list_kib: None,
+            rss_second_visit_kib: None,
+            rss_last_visit_kib: None,
         }
     }
 
     /// The made-up source's answer to `command`, when the plan has one.
     pub fn answer(&mut self, command: &Command) -> Option<Option<Update>> {
+        if self.plan.keys > 0 {
+            let answer = keys::answer(command, self.plan.keys);
+            if matches!(answer, Some(Some(_))) {
+                match command {
+                    Command::Db(DbCommand::ReadKey { .. }) => self.values_read += 1,
+                    _ => self.pages_read += 1,
+                }
+            }
+            return answer;
+        }
         let answer = (self.plan.table > 0)
             .then(|| table::answer(command, self.plan.table))
             .flatten();
@@ -456,6 +496,21 @@ impl Run {
         }
     }
 
+    /// The window opens the made-up Valkey: the walk reads its keys page by
+    /// page, as "More keys" does.
+    pub fn open_keys(&mut self, model: &mut Model) {
+        if self.plan.keys == 0 {
+            return;
+        }
+        keys::fill(model, self.plan.keys);
+    }
+
+    /// Whether a plan walks a made-up source on the Databases screen and
+    /// leaves it at the end.
+    fn walks(&self) -> bool {
+        self.plan.table > 0 || self.plan.keys > 0
+    }
+
     fn sample(&mut self) {
         if let Some(kib) = resident_kib() {
             self.peak_kib = self.peak_kib.max(kib);
@@ -474,6 +529,8 @@ impl Run {
             self.plan.typing + 2
         } else if self.plan.table > 0 {
             table::frames(self.plan.table)
+        } else if self.plan.keys > 0 {
+            keys::frames(self.plan.keys)
         } else {
             self.plan.scroll
         }
@@ -497,6 +554,11 @@ impl Run {
             return;
         };
         if !self.scrolling(first.elapsed()) {
+            return;
+        }
+        // The keys walk asks for its own actions; nothing moves on the
+        // screen by itself.
+        if self.plan.keys > 0 {
             return;
         }
         let (x, y) = SCROLL_AT;
@@ -554,8 +616,22 @@ impl Run {
             return;
         }
         if self.scrolling(since) {
-            if self.scrolled == 0 && (self.editor.is_some() || self.plan.table > 0) {
+            if self.scrolled == 0 && (self.editor.is_some() || self.walks()) {
                 self.rss_before_kib = resident_kib();
+            }
+            if self.plan.keys > 0 {
+                // The peak is sampled on every step: the walk is short.
+                self.sample();
+                // The list full: what leaving the screen is measured
+                // against; the second open and the last: the growth between
+                // visits.
+                if self.pages_read == u64::from(keys::pages(self.plan.keys)) {
+                    self.rss_list_kib = self.rss_list_kib.or(resident_kib());
+                }
+                if self.values_read == 2 {
+                    self.rss_second_visit_kib = self.rss_second_visit_kib.or(resident_kib());
+                }
+                self.wanted = Some(keys::action(self.scrolled, self.plan.keys));
             }
             if self.plan.table > 0 && self.scrolled.is_multiple_of(table::SAMPLE_EVERY) {
                 self.sample();
@@ -575,17 +651,21 @@ impl Run {
             return;
         }
         // After the walk: leave the screen, rest, then read the memory.
-        if self.plan.table > 0 && since >= idle_end {
+        if self.walks() && since >= idle_end {
             match self.left {
                 None => {
+                    // The last value is on the screen now: the last visit.
+                    if self.plan.keys > 0 && self.values_read == keys::OPENS {
+                        self.rss_last_visit_kib = self.rss_last_visit_kib.or(resident_kib());
+                    }
                     self.sample();
                     self.wanted = Some(Action::Navigate(Route::Home));
                     self.left = Some(now);
-                    ctx.request_repaint_after(table::AFTER_LEAVING);
+                    ctx.request_repaint_after(AFTER_LEAVING);
                     return;
                 }
-                Some(left) if now < left + table::AFTER_LEAVING => {
-                    ctx.request_repaint_after(left + table::AFTER_LEAVING - now);
+                Some(left) if now < left + AFTER_LEAVING => {
+                    ctx.request_repaint_after(left + AFTER_LEAVING - now);
                     return;
                 }
                 Some(_) if self.rss_left_kib.is_none() => self.rss_left_kib = resident_kib(),
@@ -608,6 +688,22 @@ impl Run {
                 pages = table::pages(self.plan.table),
                 peak_kib = self.peak_kib,
                 pages_read = self.pages_read,
+                keys = self.plan.keys,
+                keys_pages = (self.plan.keys > 0).then(|| keys::pages(self.plan.keys)),
+                values_read = self.values_read,
+                rss_list_kib = self.rss_list_kib,
+                rss_second_visit_kib = self.rss_second_visit_kib,
+                rss_last_visit_kib = self.rss_last_visit_kib,
+                // The growth between visits, and what leaving the screen
+                // leaves over the full list: within 10 MB (ADR 0028).
+                visit_growth_kib = match (self.rss_last_visit_kib, self.rss_second_visit_kib,) {
+                    (Some(last), Some(second)) => Some(last as i64 - second as i64),
+                    _ => None,
+                },
+                left_over_list_kib = match (self.rss_left_kib, self.rss_list_kib) {
+                    (Some(left), Some(list)) => Some(left as i64 - list as i64),
+                    _ => None,
+                },
                 rss_after_leaving_kib = self.rss_left_kib,
                 first_frame_ms = self.first_frame_ms,
                 idle_secs = self.plan.idle.as_secs(),
@@ -699,6 +795,7 @@ mod tests {
             sql: 0,
             typing: 0,
             table: 0,
+            keys: 0,
         }
     }
 
@@ -722,6 +819,14 @@ mod tests {
         );
         assert_eq!(parse("sites=3"), Some(plan(3)));
         assert_eq!(parse(""), Some(plan(0)));
+        assert_eq!(
+            parse("keys=5000,idle=5"),
+            Some(Plan {
+                keys: 5_000,
+                idle: Duration::from_secs(5),
+                ..plan(0)
+            })
+        );
         for bad in [
             "sites",
             "sites=x",
@@ -729,6 +834,7 @@ mod tests {
             "frames=3",
             "sites=5;idle=1",
             "scroll=-2",
+            "keys=-1",
         ] {
             assert_eq!(parse(bad), None, "{bad}");
         }
@@ -943,5 +1049,45 @@ mod tests {
         }
         assert!((stat.mean_ms() - 6.0).abs() < 1e-9);
         assert!((stat.worst_ms() - 12.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_keys_plan_hands_out_its_steps_then_leaves_the_screen() {
+        let ctx = egui::Context::default();
+        let mut run = Run::new(Plan {
+            keys: 800,
+            idle: Duration::from_secs(10),
+            ..plan(0)
+        });
+        // While the window is idle nothing is asked for, and the pointer
+        // never moves: the walk is driven by the steps it hands out.
+        run.frame(&ctx, Duration::ZERO, None);
+        assert!(run.wanted().is_none());
+        run.first = run
+            .first
+            .map(|first| first - SETTLE - Duration::from_secs(10));
+        // Each frame of the walk hands out the step the next frame does.
+        let steps = keys::frames(800);
+        let handed: Vec<Action> = (0..steps)
+            .map(|at| {
+                run.frame(&ctx, Duration::from_millis(2 + u64::from(at)), Some(0.004));
+                let action = run.wanted().expect("a step");
+                assert_eq!(action, keys::action(at, 800), "step {at}");
+                let mut input = egui::RawInput::default();
+                run.inject(&mut input);
+                assert!(input.events.is_empty(), "no events at {at}");
+                action
+            })
+            .collect();
+        assert_eq!(handed.len(), steps as usize);
+        assert_eq!(run.values_read, 0, "no answer reached this run");
+        // The walk over: the window is asked to leave, and it is done once
+        // it has rested and its memory has been read.
+        run.frame(&ctx, Duration::from_millis(2), None);
+        assert_eq!(run.wanted(), Some(Action::Navigate(Route::Home)));
+        assert!(!run.done);
+        run.left = run.left.map(|left| left - AFTER_LEAVING);
+        run.frame(&ctx, Duration::from_millis(2), None);
+        assert!(run.done, "the result is logged once");
     }
 }

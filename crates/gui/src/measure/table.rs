@@ -7,8 +7,6 @@
 //! resident memory is sampled as it goes; at the end the window leaves the
 //! screen, and its memory is read again a few seconds later.
 
-use std::time::Duration;
-
 use eframe::egui;
 use marsa_core::db_browser::PAGE_ROWS;
 use marsa_core::types::{
@@ -26,9 +24,6 @@ pub(super) const MAX_PAGES: u64 = 200;
 /// the 500 rows of a page.
 pub(super) const WHEEL_FRAMES: u32 = 6;
 const WHEEL_STEP: f32 = 2_700.0;
-/// How long the window rests after leaving the screen, before its memory
-/// is read.
-pub(super) const AFTER_LEAVING: Duration = Duration::from_secs(3);
 /// How often, in frames of the walk, the memory is sampled.
 pub(super) const SAMPLE_EVERY: u32 = 30;
 
