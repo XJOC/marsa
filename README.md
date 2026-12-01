@@ -28,7 +28,27 @@ The [changelog](CHANGELOG.md) has the details.
 
 ## Install
 
-### macOS and Linux
+### macOS with Homebrew
+
+```sh
+brew install xjoc/marsa/marsa
+```
+
+Homebrew downloads Marsa without the quarantine mark, so macOS opens it
+although Apple has not signed it, and `brew upgrade` installs new versions.
+Homebrew then prints the next steps: add this line at the end of `~/.zshrc`
+and open a new terminal, then run `marsa install php 8.4` and `marsa setup`.
+
+```sh
+export PATH="$HOME/Library/Application Support/dev.marsa.Marsa/shims:$PATH"
+```
+
+Before `brew uninstall marsa`, run `marsa uninstall --all`.
+
+Homebrew makes the `php`, `node`, and `composer` shims from Marsa 0.4.1 on.
+Until 0.4.1 is out, use the script below.
+
+### macOS without Homebrew, and Linux
 
 ```sh
 curl -fsSL https://github.com/XJOC/marsa/releases/latest/download/install.sh | sh
@@ -383,7 +403,8 @@ Apache-2.0. See [`LICENSE`](LICENSE).
 الإصدار 0.4.0: macOS مستقر. Linux وWindows نسخة تجريبية (preview)،
 اختُبرتا على خوادم GitHub ولم يجرّبهما شخص بعد.
 
-التثبيت على macOS وLinux: `curl -fsSL https://github.com/XJOC/marsa/releases/latest/download/install.sh | sh`
+التثبيت على macOS بـHomebrew (من الإصدار 0.4.1): `brew install xjoc/marsa/marsa`، ويحدّثه `brew upgrade`.
+وعلى macOS بلا Homebrew وعلى Linux: `curl -fsSL https://github.com/XJOC/marsa/releases/latest/download/install.sh | sh`
 وعلى Windows (PowerShell): `irm https://github.com/XJOC/marsa/releases/latest/download/install.ps1 | iex`،
 ثم سطر `PATH` الذي يطبعه السكربت، ثم `marsa install php 8.4` و`marsa setup`.
 إن لم يعمل شيء: `marsa doctor`. الرخصة: Apache-2.0.
