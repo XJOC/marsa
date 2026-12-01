@@ -2,6 +2,12 @@
 # End to end: Valkey 8.1 as a service of marsad, with a real server (ADR
 # 0023). On a GitHub runner.
 #
+# A new Laravel app runs its cache and queue through the server, once with
+# phpredis and once with predis, and its cached value survives a stop and a
+# start. Composer comes from `marsa install composer`; Packagist is reached
+# on the runner, as this script's downloads are: it is not part of the tests
+# that `cargo nextest` runs.
+#
 # Valkey is not in the signed manifest yet, so the script takes the archive of
 # our published release, or the one VALKEY_ARCHIVE names: a local path, or an
 # https URL. `{platform}` in it becomes this system's platform (darwin-arm64,
@@ -14,7 +20,8 @@
 set -euo pipefail
 
 if [ "${CI:-}" != "true" ]; then
-  echo "This script downloads Valkey and PHP. It runs only with CI=true (a runner)." >&2
+  echo "This script downloads Valkey, PHP, and Composer, and reaches Packagist for a Laravel project." >&2
+  echo "It runs only with CI=true (a runner)." >&2
   exit 2
 fi
 
@@ -23,6 +30,9 @@ BIN=$REPO/target/release
 VERSION=${VALKEY_VERSION:-8.1.11}
 RUNNER_TEMP=${RUNNER_TEMP:?the runner sets RUNNER_TEMP}
 DATA=$RUNNER_TEMP/vk-e2e
+# The Laravel app of the last section. Set here so the diagnose trap can name
+# its log even before the section runs.
+APP=$RUNNER_TEMP/laravel-app
 # Another port only for a run on a machine whose 6379 is taken.
 PORT=${VALKEY_E2E_PORT:-6379}
 case "$(uname -s)-$(uname -m)" in
@@ -92,6 +102,8 @@ diagnose() {
   marsa services
   marsa logs valkey | tail -n 60
   tail -n 60 "$DATA/logs/marsad.log"
+  tail -n 60 "$RUNNER_TEMP/tinker.log" 2>/dev/null
+  tail -n 60 "$APP/storage/logs/laravel.log" 2>/dev/null
   listeners
 }
 trap 'code=$?; [ "$code" -eq 0 ] || diagnose; marsa daemon stop >/dev/null 2>&1; exit "$code"' EXIT
@@ -250,12 +262,110 @@ $r->set("marsa-e2e-php", "phpredis");
 echo $r->get("marsa-e2e-php"), "\n";
 ' | grep -qx phpredis || fail "phpredis"
 
-# TODO (Laravel): a new Laravel project with CACHE_STORE=redis and
-# QUEUE_CONNECTION=redis, `php artisan` cache and queue commands once with
-# phpredis (REDIS_CLIENT=phpredis, the default) and once with predis
-# (composer require predis/predis, REDIS_CLIENT=predis), then a stop and a
-# start, and the cached value is still there. Needs Composer and Packagist on
-# the runner (the spike behind ADR 0023 had a 39-check suite for predis).
+# A real Laravel app, as the one a user links as a site (ADR 0023): its cache
+# and queue go through Valkey, once with phpredis and once with predis, and
+# its cached value survives a stop and a start. Composer is installed by
+# marsa like PHP. The scripts that `composer create-project` runs use the
+# PHP that runs composer, so the app is built by Marsa's own PHP too.
+step "a Laravel app: cache and queue through Valkey, phpredis then predis"
+run marsa install composer
+COMPOSER=$(ls "$DATA"/runtimes/composer/*/composer.phar | tail -n 1)
+[ -n "$COMPOSER" ] || fail "no composer.phar after marsa install composer"
+rm -rf "$APP"
+run "$PHP" "$COMPOSER" create-project laravel/laravel "$APP" --no-interaction --prefer-dist
+[ -f "$APP/artisan" ] || fail "no artisan after create-project"
+
+ENVF=$APP/.env
+# KEY VALUE: set one line of the app's .env, or append it.
+envset() {
+  if grep -q "^$1=" "$ENVF"; then
+    sed -i.bak "s/^$1=.*/$1=$2/" "$ENVF"
+    rm -f "$ENVF.bak"
+  else
+    printf '%s=%s\n' "$1" "$2" >>"$ENVF"
+  fi
+}
+envset CACHE_STORE redis
+envset QUEUE_CONNECTION redis
+envset REDIS_HOST 127.0.0.1
+envset REDIS_PORT "$PORT"
+
+# A queued job that leaves its mark. The folder is not in a fresh app. PSR-4
+# finds the class: no dump-autoload.
+mkdir -p "$APP/app/Jobs"
+cat >"$APP/app/Jobs/MarsaE2eJob.php" <<'EOF'
+<?php
+
+namespace App\Jobs;
+
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\SerializesModels;
+
+final class MarsaE2eJob implements ShouldQueue
+{
+    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+
+    public int $tries = 1;
+
+    public function __construct(private readonly string $marker) {}
+
+    public function handle(): void
+    {
+        file_put_contents($this->marker, 'processed');
+    }
+}
+EOF
+# `php artisan` inside the app, with Marsa's PHP.
+artisan() { (cd "$APP" && "$PHP" artisan "$@"); }
+# tinker runs the code booted: the statements, then the result expression is
+# kept in a file, so tinker's own formatting of the last statement is not
+# part of the check. What the code prints on the way is kept for the
+# diagnosis after a failure.
+#   tink STATEMENTS RESULT_EXPRESSION
+tink() {
+  rm -f "$APP/storage/marsa-e2e.txt"
+  (cd "$APP" && "$PHP" artisan tinker --execute="$1; file_put_contents(storage_path('marsa-e2e.txt'), $2);") \
+    >>"$RUNNER_TEMP/tinker.log" 2>&1
+  cat "$APP/storage/marsa-e2e.txt" 2>/dev/null || true
+}
+
+# $1: the redis client; $2: its class. The cache store and the queue, end to
+# end.
+laravel_pass() {
+  local client=$1 class=$2
+  step "Laravel with $client"
+  envset REDIS_CLIENT "$client"
+  # Without this a pass could go through another store or client and still
+  # succeed: Laravel's defaults are the database store and phpredis.
+  [ "$(tink "" "implode(' ', [config('cache.default'), config('queue.default'), get_class(Illuminate\Support\Facades\Redis::connection()->client())])")" = "redis redis $class" ] ||
+    fail "$client: the app does not use Redis through $class"
+  [ "$(tink "cache()->put('marsa-e2e', 'kept-$client', 600)" "cache()->get('marsa-e2e') ?? ''")" = "kept-$client" ] ||
+    fail "$client: the cache put and get"
+  rm -f "$APP/storage/marsa-e2e-job-$client.txt"
+  [ "$(tink "dispatch(new App\Jobs\MarsaE2eJob(storage_path('marsa-e2e-job-$client.txt')))" "'dispatched'")" = dispatched ] ||
+    fail "$client: the dispatch"
+  run artisan queue:work redis --once
+  [ "$(cat "$APP/storage/marsa-e2e-job-$client.txt" 2>/dev/null || true)" = processed ] ||
+    fail "$client: the worker did not run the job"
+  run artisan cache:clear
+  # A default, not an empty answer: a tinker that failed answers nothing.
+  [ "$(tink "" "cache()->get('marsa-e2e', 'gone')")" = gone ] || fail "$client: cache:clear left the value"
+}
+
+laravel_pass phpredis Redis
+run "$PHP" "$COMPOSER" require predis/predis --no-interaction --working-dir="$APP"
+laravel_pass predis 'Predis\Client'
+
+step "a stop and a start: the value Laravel cached is still there"
+[ "$(tink "cache()->put('marsa-e2e-laravel', 'persistent', 600)" "'stored'")" = stored ] ||
+  fail "the value did not go into the cache"
+run marsa services stop valkey
+run marsa services start valkey
+[ "$(tink "" "cache()->get('marsa-e2e-laravel') ?? ''")" = persistent ] ||
+  fail "the value Laravel cached did not survive the stop and start"
 
 step "the running version cannot be uninstalled"
 refused 'in use' marsa uninstall valkey "$VERSION"
