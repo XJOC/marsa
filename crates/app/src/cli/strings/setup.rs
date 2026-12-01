@@ -396,6 +396,9 @@ pub fn programs_left(dir: &Path) -> String {
     format!("  Delete Marsa's programs in {}.", dir.display())
 }
 
+/// Under [`UNINSTALL_ALL_LEFT_TO_DO`], when Homebrew installed the programs.
+pub const HOMEBREW_PROGRAMS_LEFT: &str = "  Remove Marsa's programs: brew uninstall marsa";
+
 /// A program on a port the redirect needs, under the skipped step: its
 /// netstat name, its PID, and the app it seems to belong to.
 pub fn port_held(port: u16, name: Option<&str>, pid: Option<u32>, app: Option<&str>) -> String {

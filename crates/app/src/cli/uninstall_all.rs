@@ -685,6 +685,17 @@ fn programs_dir() -> Option<PathBuf> {
     exe.parent().map(Path::to_path_buf)
 }
 
+/// Whether `dir` is where Homebrew keeps Marsa's programs:
+/// `<prefix>/opt/marsa/libexec`, which the formula runs them from, or
+/// `<prefix>/Cellar/marsa/<version>/libexec` behind it.
+fn from_homebrew(dir: &Path) -> bool {
+    let cellar = dir
+        .parent()
+        .and_then(Path::parent)
+        .is_some_and(|marsa| marsa.ends_with("Cellar/marsa"));
+    dir.ends_with("opt/marsa/libexec") || (cellar && dir.ends_with("libexec"))
+}
+
 /// What Marsa does not do itself.
 struct Leftovers<'a> {
     /// The data folder this command worked on.
@@ -710,7 +721,11 @@ impl Leftovers<'_> {
             lines.push(strings::data_left(self.data_dir));
         }
         if let Some(dir) = self.programs.filter(|dir| !dir.starts_with(self.data_dir)) {
-            lines.push(strings::programs_left(dir));
+            lines.push(if from_homebrew(dir) {
+                strings::HOMEBREW_PROGRAMS_LEFT.to_owned()
+            } else {
+                strings::programs_left(dir)
+            });
         }
         let mut text = lines.join("\n");
         text.push('\n');
@@ -1151,6 +1166,24 @@ mod tests {
             )),
             "{text}"
         );
+
+        // Homebrew's folder: its own command removes the programs.
+        for brew in [
+            "/opt/homebrew/opt/marsa/libexec",
+            "/usr/local/Cellar/marsa/0.4.1/libexec",
+        ] {
+            let text = left(default, false, Some(Path::new(brew))).render();
+            assert!(
+                text.ends_with("  Remove Marsa's programs: brew uninstall marsa\n"),
+                "{text}"
+            );
+        }
+        for not_brew in [
+            "/opt/homebrew/opt/other/libexec",
+            "/usr/local/Cellar/marsa/libexec",
+        ] {
+            assert!(!from_homebrew(Path::new(not_brew)), "{not_brew}");
+        }
 
         // `--data-dir`: the PATH line still names the default folder, which
         // is the one the install told the user to add.

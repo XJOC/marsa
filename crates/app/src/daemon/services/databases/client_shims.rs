@@ -20,8 +20,17 @@
 //! start of `marsad` makes them again. Any other file, or a link (Marsa
 //! makes none), is the user's: it is never replaced or deleted, and the log
 //! says that it runs instead of Marsa's client.
+//!
+//! # Programs outside the data folder
+//!
+//! Homebrew keeps Marsa's programs in its own folder, and nothing puts
+//! `bin/marsa-shim` in the data folder. So at its start `marsad` copies the
+//! `marsa-shim` next to it there when the two differ, and makes the tool
+//! shims (`php`, `node`, ...) the install scripts would have linked
+//! ([`ClientShims::adopt`]). After `install.sh` the two are one file, and
+//! nothing changes.
 
-use marsa_core::data_dir::DataDir;
+use marsa_core::data_dir::{DataDir, TOOL_SHIMS};
 use std::fs as stdfs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -85,10 +94,10 @@ enum Found {
 impl ClientShims {
     /// The shims of `data_dir`: `shims/<client>`, from `bin/marsa-shim`.
     pub fn new(data_dir: &Path) -> Self {
-        let program = format!("marsa-shim{}", std::env::consts::EXE_SUFFIX);
+        let data = DataDir::new(data_dir);
         Self {
-            dir: DataDir::new(data_dir).shims(),
-            shim: DataDir::new(data_dir).bin().join(program),
+            dir: data.shims(),
+            shim: data.shim_program(),
             runtimes: RuntimesDir::in_dir(data_dir),
             lock: Mutex::default(),
         }
@@ -107,8 +116,8 @@ impl ClientShims {
     /// is. The user's files stay. It reads what is installed now, so it is
     /// right whatever ran before it. Blocking; it logs what it does.
     ///
-    /// Nothing is made without `bin/marsa-shim`, as in a development build
-    /// that runs from `target/`.
+    /// Nothing is made without `bin/marsa-shim`: [`ClientShims::adopt`]
+    /// puts it there when the running `marsad` has one next to it.
     pub fn sync(&self, kind: ServerKind) -> Vec<(&'static str, Outcome)> {
         // The lock guards no data, so a poisoned one is still good.
         let _one = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -142,6 +151,73 @@ impl ClientShims {
                 (client.name, outcome)
             })
             .collect()
+    }
+
+    /// Puts `source`, the `marsa-shim` next to the running `marsad`, at
+    /// `bin/marsa-shim` when that is not the same program, then makes each
+    /// tool shim of [`TOOL_SHIMS`] that is missing or an older build. The
+    /// user's files stay. Blocking; it never fails: what it could not do is
+    /// in the log, and the next start tries again.
+    pub fn adopt(&self, source: &Path) -> Vec<(&'static str, Outcome)> {
+        // The lock guards no data, so a poisoned one is still good.
+        let _one = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(err) = self.copy_in(source) {
+            warn!(from = %source.display(), to = %self.shim.display(), error = %err,
+                "cannot copy marsa-shim into the data folder");
+        }
+        let shim = match Shim::read(&self.shim) {
+            Ok(Some(shim)) => shim,
+            Ok(None) => {
+                debug!(path = %self.shim.display(), "no marsa-shim, so no tool shims");
+                return Vec::new();
+            }
+            Err(err) => {
+                warn!(path = %self.shim.display(), error = %err, "cannot read marsa-shim");
+                return Vec::new();
+            }
+        };
+        if let Err(err) = stdfs::create_dir_all(&self.dir) {
+            warn!(path = %self.dir.display(), error = %err, "cannot make the shims folder");
+            return Vec::new();
+        }
+        TOOL_SHIMS
+            .into_iter()
+            .map(|name| {
+                let path = self.path(name);
+                let outcome = self.sync_one(&path, true, Some(&shim));
+                log(&path, name, true, outcome);
+                (name, outcome)
+            })
+            .collect()
+    }
+
+    /// Copies `source` over `bin/marsa-shim` unless they are one file or
+    /// hold the same bytes. No `source` (a build without the shim) is no
+    /// change. A copy, not a link: Homebrew deletes its old files on an
+    /// upgrade.
+    fn copy_in(&self, source: &Path) -> io::Result<()> {
+        let Some(new) = Shim::read(source)? else {
+            debug!(path = %source.display(), "no marsa-shim next to marsad");
+            return Ok(());
+        };
+        if let Some(old) = Shim::read(&self.shim)?
+            && ((old.id.is_some() && old.id == new.id) || old.bytes == new.bytes)
+        {
+            return Ok(());
+        }
+        if let Some(bin) = self.shim.parent() {
+            stdfs::create_dir_all(bin)?;
+        }
+        let temp = beside(&self.shim, ".", "tmp");
+        // `copy` keeps the mode, so the copy runs as the source does.
+        let placed = stdfs::copy(source, &temp).and_then(|_| replace(&temp, &self.shim));
+        if placed.is_err() {
+            // Best effort: the copy already failed, and that is the error.
+            let _ = stdfs::remove_file(&temp);
+        }
+        placed?;
+        info!(from = %source.display(), to = %self.shim.display(), "marsa-shim copied into the data folder");
+        Ok(())
     }
 
     /// `shims/<name>`, with `.exe` on Windows.
@@ -288,7 +364,7 @@ fn beside(path: &Path, prefix: &str, extension: &str) -> PathBuf {
 fn log(path: &Path, name: &str, wanted: bool, outcome: Outcome) {
     let path = path.display();
     match outcome {
-        Outcome::Made | Outcome::Renewed => info!(%path, ?outcome, "client shim made"),
+        Outcome::Made | Outcome::Renewed => info!(%path, ?outcome, "shim made"),
         Outcome::Removed => info!(%path, "client shim removed: its server is uninstalled"),
         Outcome::Foreign if wanted => warn!(
             %path,
@@ -577,6 +653,116 @@ mod tests {
         ];
         assert_eq!(removed, want);
         assert!(data.listed().is_empty());
+    }
+
+    /// A `marsa-shim` outside the data folder, as Homebrew keeps it.
+    fn outside(text: &str) -> (TempDir, PathBuf) {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join(file_name("marsa-shim"));
+        stdfs::write(&path, shim_bytes(text)).unwrap();
+        (dir, path)
+    }
+
+    fn id_of(path: &Path) -> Option<(u64, u64)> {
+        fs::file_id(&stdfs::metadata(path).unwrap())
+    }
+
+    #[test]
+    fn a_marsa_shim_from_outside_is_copied_in_with_the_tool_shims() {
+        let data = Data::new(None);
+        let (_brew, source) = outside("brew v1");
+        let made = data.shims.adopt(&source);
+        assert_eq!(made, outcomes(&TOOL_SHIMS, Outcome::Made));
+        assert_eq!(
+            stdfs::read(&data.shims.shim).unwrap(),
+            shim_bytes("brew v1")
+        );
+        for name in TOOL_SHIMS {
+            assert_eq!(data.read(name), Some(shim_bytes("brew v1")), "{name}");
+        }
+        // A copy, not a link: Homebrew deletes its old files. Windows gives
+        // no file id.
+        if cfg!(unix) {
+            assert_ne!(id_of(&data.shims.shim), id_of(&source));
+        }
+
+        // The next start finds all in place and copies nothing.
+        let before = id_of(&data.shims.shim);
+        let again = data.shims.adopt(&source);
+        assert_eq!(again, outcomes(&TOOL_SHIMS, Outcome::Current));
+        assert_eq!(id_of(&data.shims.shim), before);
+        let mut want = TOOL_SHIMS.map(file_name).to_vec();
+        want.sort();
+        assert_eq!(data.listed(), want, "no temp file stays");
+    }
+
+    /// `brew upgrade` puts a new build next to `marsad`: the start copies
+    /// it, and every shim, a server's client too, runs the new build.
+    #[test]
+    fn an_upgrade_outside_renews_every_shim() {
+        let data = Data::new(None);
+        let (brew, source) = outside("brew v1");
+        data.install(ServerKind::Valkey, "8.1.11");
+        data.shims.adopt(&source);
+        data.shims.sync_all();
+
+        stdfs::write(brew.path().join("new"), shim_bytes("brew v2")).unwrap();
+        stdfs::rename(brew.path().join("new"), &source).unwrap();
+        let renewed = data.shims.adopt(&source);
+        assert_eq!(renewed, outcomes(&TOOL_SHIMS, Outcome::Renewed));
+        let clients = data.shims.sync(ServerKind::Valkey);
+        assert_eq!(
+            clients,
+            outcomes(&["valkey-cli", "redis-cli"], Outcome::Renewed)
+        );
+        for name in TOOL_SHIMS.into_iter().chain(["valkey-cli", "redis-cli"]) {
+            assert_eq!(data.read(name), Some(shim_bytes("brew v2")), "{name}");
+        }
+    }
+
+    /// After `install.sh` the program next to `marsad` is `bin/marsa-shim`
+    /// itself: it is left as it is, and a missing tool shim is made again.
+    #[test]
+    fn the_install_script_layout_keeps_its_marsa_shim() {
+        let data = Data::new(Some("shim v1"));
+        let before = id_of(&data.shims.shim);
+        let source = data.shims.shim.clone();
+        let made = data.shims.adopt(&source);
+        assert_eq!(made, outcomes(&TOOL_SHIMS, Outcome::Made));
+        assert_eq!(id_of(&data.shims.shim), before);
+        stdfs::remove_file(data.file("npx")).unwrap();
+        let again = data.shims.adopt(&source);
+        assert_eq!(again[3], ("npx", Outcome::Made));
+        assert_eq!(
+            again.iter().filter(|(_, o)| *o == Outcome::Current).count(),
+            4
+        );
+    }
+
+    /// A `php` the user put in `shims/` stays. No `marsa-shim` next to
+    /// `marsad` and none in the data folder: nothing is made.
+    #[test]
+    fn adopt_never_touches_the_users_file_or_makes_shims_from_nothing() {
+        let data = Data::new(None);
+        let missing = data.dir.path().join("nowhere").join("marsa-shim");
+        assert!(data.shims.adopt(&missing).is_empty());
+        assert!(data.listed().is_empty());
+        assert!(!data.shims.shim.exists());
+
+        stdfs::create_dir_all(&data.shims.dir).unwrap();
+        let users = b"#!/bin/sh\nexec /usr/bin/php \"$@\"\n".to_vec();
+        stdfs::write(data.file("php"), &users).unwrap();
+        let (_brew, source) = outside("brew v1");
+        let made = data.shims.adopt(&source);
+        assert_eq!(made[0], ("php", Outcome::Foreign));
+        assert_eq!(data.read("php"), Some(users));
+        // A missing source later keeps the copy that is there.
+        let kept = data.shims.adopt(&missing);
+        assert_eq!(kept[1], ("node", Outcome::Current));
+        assert_eq!(
+            stdfs::read(&data.shims.shim).unwrap(),
+            shim_bytes("brew v1")
+        );
     }
 
     #[test]
