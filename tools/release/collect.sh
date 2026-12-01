@@ -203,7 +203,7 @@ $built"
 buttons="https://raw.githubusercontent.com/XJOC/marsa/main/.github/release-buttons"
 # A Mac row of the download table: the Homebrew command, not a button. A
 # browser download gets the quarantine mark, and macOS then refuses Marsa.
-brew_row() { printf '| %s | Terminal: `%s` |\n' "$1" "$brew"; }
+brew_row() { printf '| %s | Terminal: %s |\n' "$1" "\`$brew\`"; }
 # One row of the download table: the computer, the button's text for screen
 # readers, and the file of the button.
 row() {
