@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="crates/gui/assets/brand/mark-white.svg">
+    <img src="crates/gui/assets/brand/mark-ink.svg" alt="Marsa logo: a rope round a mooring bollard, the rope drawn as the Arabic letter mim" width="96">
+  </picture>
+</p>
+
 # Marsa
 
 ![Phase 1: 98%](https://img.shields.io/badge/Phase%201-98%25-brightgreen) ![Phase 2: 90%](https://img.shields.io/badge/Phase%202-90%25-green)

@@ -1,1 +1,4 @@
 * text=auto eol=lf
+# Raw images embedded with include_bytes!: never convert line endings.
+*.rgba binary
+*.ico binary

@@ -1,6 +1,6 @@
 //! The code of the two desktop programs (architecture.md section 3): the
 //! window `marsa-gui` (`app`, `bridge`, `model`, `shell`, `screens`,
-//! `theme`, `widgets`) and the menu-bar icon `marsa-tray` (`tray`). Both are
+//! `theme`, `widgets`, `brand`) and the menu-bar icon `marsa-tray` (`tray`). Both are
 //! clients of the daemon through `marsa_core::client`; neither changes state
 //! by itself. `startup` and `strings` serve both.
 //!
@@ -8,6 +8,7 @@
 //! public API.
 
 pub mod app;
+pub mod brand;
 pub mod bridge;
 // Debug builds only: fixed fake data for the design review, so a release
 // build reads no extra environment variable.
