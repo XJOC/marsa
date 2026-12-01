@@ -4,7 +4,7 @@
 //! No fixed sleeps: each wait polls with a generous limit, so slow CI machines
 //! pass and a broken daemon fails with its log.
 
-use marsa_core::data_dir::DataDir;
+use marsa_core::data_dir::{DataDir, TOOL_SHIMS};
 use marsa_core::types::ServiceId;
 use std::fs::{self, File};
 use std::path::PathBuf;
@@ -197,7 +197,9 @@ async fn the_start_deletes_unfinished_uninstalls() {
 /// After an update of Marsa, `bin/marsa-shim` is a new build and the client
 /// shims hold the old one: the start makes them again, before it serves.
 /// The user's own file of a client name stays, and nothing is made for a
-/// server with no version.
+/// server with no version. The tool shims (`php`, ...) are made too, and a
+/// `marsa-shim` built next to `marsad` replaces the planted one, as a
+/// Homebrew install's does.
 #[tokio::test]
 async fn the_start_renews_the_client_shims_of_an_older_build() {
     let dir = TempDir::new().expect("temp data folder");
@@ -219,10 +221,18 @@ async fn the_start_renews_the_client_shims_of_an_older_build() {
     fs::write(client("valkey-cli"), build("v1")).expect("an older client shim");
     fs::write(client("redis-cli"), "the user's own\n").expect("the user's file");
 
+    // `cargo nextest -p marsa` may not build the shim.
+    let sibling =
+        PathBuf::from(env!("CARGO_BIN_EXE_marsad")).with_file_name(format!("marsa-shim{exe}"));
+    let want = fs::read(&sibling).unwrap_or_else(|_| build("v2").into_bytes());
+
     let marsad = Marsad::start_in(dir).await;
-    let read = |name: &str| fs::read_to_string(client(name)).expect("a client shim");
-    assert_eq!(read("valkey-cli"), build("v2"), "{}", marsad.log());
-    assert_eq!(read("redis-cli"), "the user's own\n");
+    let read = |name: &str| fs::read(client(name)).expect("a shim");
+    assert!(read("valkey-cli") == want, "{}", marsad.log());
+    assert_eq!(read("redis-cli"), b"the user's own\n");
+    for name in TOOL_SHIMS {
+        assert!(read(name) == want, "{name}");
+    }
     let mut names: Vec<String> = fs::read_dir(&shims)
         .expect("the shims folder")
         .map(|entry| {
@@ -234,10 +244,13 @@ async fn the_start_renews_the_client_shims_of_an_older_build() {
         })
         .collect();
     names.sort();
-    assert_eq!(
-        names,
-        [format!("redis-cli{exe}"), format!("valkey-cli{exe}")]
-    );
+    let mut made: Vec<String> = ["redis-cli", "valkey-cli"]
+        .into_iter()
+        .chain(TOOL_SHIMS)
+        .map(|name| format!("{name}{exe}"))
+        .collect();
+    made.sort();
+    assert_eq!(names, made);
 }
 
 /// The start looks for a Caddy to start. None is installed

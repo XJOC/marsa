@@ -21,6 +21,7 @@ use marsa_core::platform::daemon_file::{self, DaemonFile, Token};
 use marsa_core::platform::low_ports;
 use marsa_core::platform::process;
 use marsa_core::platform::signals::shutdown_signal;
+use marsa_core::platform::spawn::sibling_program;
 use marsa_core::runtimes::RuntimesDir;
 use marsa_core::types::{Event, ServiceAction};
 use tokio::net::TcpListener;
@@ -106,12 +107,26 @@ pub async fn run(data_dir: PathBuf, dns_port: u16) -> anyhow::Result<()> {
     if let Err(err) = tokio::task::spawn_blocking(move || clean_retired(&runtimes)).await {
         tracing::warn!(error = %err, "the cleanup of unfinished uninstalls failed");
     }
-    // An update of Marsa replaced `bin/marsa-shim` and linked only its own
+    // A Homebrew install has no `bin/marsa-shim` in the data folder: it is
+    // copied there from next to this program, with the tool shims. And an
+    // update of Marsa replaced `bin/marsa-shim` and linked only its own
     // names again, so the clients of the installed servers (`psql`) still
     // run the old build: they are made again. Before the API serves, so no
     // install or uninstall syncs meanwhile.
     let shims = ClientShims::new(&data_dir);
-    if let Err(err) = tokio::task::spawn_blocking(move || shims.sync_all()).await {
+    let source = sibling_program("marsa-shim");
+    let synced = tokio::task::spawn_blocking(move || {
+        match source {
+            Ok(source) => {
+                shims.adopt(&source);
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "cannot find this program, so not its marsa-shim")
+            }
+        }
+        shims.sync_all()
+    });
+    if let Err(err) = synced.await {
         tracing::warn!(error = %err, "the check of the client shims failed");
     }
     // Before `daemon.json` exists, so a client that found the daemon can

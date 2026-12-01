@@ -3,6 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
+/// The tools in `shims/` whose version a project picks: each one is
+/// `bin/marsa-shim` under its own name. The install scripts link them, and
+/// `marsad` makes any that is missing.
+pub const TOOL_SHIMS: [&str; 5] = ["php", "node", "npm", "npx", "composer"];
+
 /// The app data directory and the names of its top-level folders.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataDir(PathBuf);
@@ -60,6 +65,14 @@ impl DataDir {
     pub fn bin(&self) -> PathBuf {
         self.0.join("bin")
     }
+
+    /// `bin/marsa-shim`, with `.exe` on Windows: the program every file in
+    /// `shims/` is.
+    #[must_use]
+    pub fn shim_program(&self) -> PathBuf {
+        self.bin()
+            .join(format!("marsa-shim{}", std::env::consts::EXE_SUFFIX))
+    }
 }
 
 #[cfg(test)]
@@ -80,5 +93,10 @@ mod tests {
         assert_eq!(data.runtimes(), Path::new("/data").join("runtimes"));
         assert_eq!(data.shims(), Path::new("/data").join("shims"));
         assert_eq!(data.bin(), Path::new("/data").join("bin"));
+        let shim = format!("marsa-shim{}", std::env::consts::EXE_SUFFIX);
+        assert_eq!(
+            data.shim_program(),
+            Path::new("/data").join("bin").join(shim)
+        );
     }
 }
