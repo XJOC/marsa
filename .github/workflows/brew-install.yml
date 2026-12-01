@@ -1,0 +1,165 @@
+name: brew-install
+
+# Installs Marsa with Homebrew on macOS, Apple chip and Intel, as a user does,
+# then checks: no quarantine mark on the programs (a browser download has one,
+# and Gatekeeper then refuses the unsigned programs), `marsa --version`, and a
+# short run of the daemon with a scratch data folder, started from Homebrew's
+# opt folder. With a formula made from a release, also an upgrade: the same
+# files under a higher version, so Homebrew moves the keg and deletes the old
+# one, as `brew upgrade` does.
+#
+# - By hand: `tap` installs xjoc/marsa/marsa, the formula users get. `release`
+#   makes the formula of a published release with formula.sh, in a local tap.
+# - After each published release: `release`, for that version, before the
+#   manager updates the tap.
+# - Pull requests that change the formula script: `release`, for the latest
+#   release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "tap: brew install xjoc/marsa/marsa. release: the formula formula.sh makes"
+        type: choice
+        options: [tap, release]
+        default: tap
+      version:
+        description: "For release: the version (default: the latest release)"
+        required: false
+  release:
+    types: [published]
+  pull_request:
+    branches: [main]
+    paths:
+      - "tools/release/formula.sh"
+      - "tools/release/lib.sh"
+      - ".github/workflows/brew-install.yml"
+
+# Read-only on purpose: the job never writes to the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  brew:
+    # Marsa's own releases only, not the runtime releases (php-*, valkey-*).
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-latest
+          # The last Intel Mac image, until August 2027.
+          - macos-15-intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Choose the formula
+        env:
+          INPUT_SOURCE: ${{ inputs.source }}
+          INPUT_VERSION: ${{ inputs.version }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          source="${INPUT_SOURCE:-release}"
+          version="${INPUT_VERSION:-${RELEASE_TAG:-}}"
+          if [ "$source" = release ] && [ -z "$version" ]; then
+            version="$(gh api repos/XJOC/marsa/releases/latest --jq .tag_name)"
+          fi
+          echo "SOURCE=$source" >> "$GITHUB_ENV"
+          echo "VERSION=${version#v}" >> "$GITHUB_ENV"
+          echo "source: $source, version: ${version:-from the tap}"
+
+      - name: brew install
+        run: |
+          if [ "$SOURCE" = tap ]; then
+            brew install xjoc/marsa/marsa
+          else
+            brew install minisign
+            brew tap-new --no-git local/marsa
+            bash tools/release/formula.sh "$VERSION" > "$(brew --repository local/marsa)/Formula/marsa.rb"
+            brew install local/marsa/marsa
+          fi
+          installed="$(brew list --versions marsa)"
+          echo "$installed"
+          echo "INSTALLED=${installed#marsa }" >> "$GITHUB_ENV"
+          echo "LIBEXEC=$(brew --prefix)/opt/marsa/libexec" >> "$GITHUB_ENV"
+
+      - name: No quarantine mark
+        run: |
+          ls -l "$LIBEXEC" "$(brew --prefix)/opt/marsa/bin"
+          marked=0
+          for file in "$LIBEXEC"/* "$(brew --prefix)/opt/marsa/bin"/*; do
+            if xattr -p com.apple.quarantine "$file" > /dev/null 2>&1; then
+              echo "::error::$file has the quarantine mark"
+              marked=1
+            fi
+          done
+          [ "$marked" = 0 ] && echo "no program has the quarantine mark"
+
+      - name: marsa --version
+        run: |
+          got="$(marsa --version)"
+          echo "$got"
+          [ "$got" = "marsa $INSTALLED" ] || { echo "::error::expected marsa $INSTALLED"; exit 1; }
+          # The command on PATH is Homebrew's script, which runs the program in opt.
+          grep -q "$LIBEXEC/marsa" "$(command -v marsa)"
+
+      - name: A short run with a scratch data folder
+        run: |
+          data="$RUNNER_TEMP/marsa-data"
+          echo "DATA=$data" >> "$GITHUB_ENV"
+          marsa --data-dir "$data" daemon start
+          pid="$(jq -r .pid "$data/run/daemon.json")"
+          # marsad runs from opt, the folder that stays the same after an upgrade.
+          args="$(ps -o args= -p "$pid")"
+          echo "marsad: $args"
+          [[ "$args" == "$LIBEXEC/marsad "* ]] || { echo "::error::marsad does not run from $LIBEXEC"; exit 1; }
+          marsa --data-dir "$data" daemon status
+          # Releases after 0.4.0 copy marsa-shim into the data folder and make the shims.
+          if [ "$(printf '0.4.0\n%s\n' "$INSTALLED" | sort -V | tail -n 1)" != 0.4.0 ]; then
+            cmp "$LIBEXEC/marsa-shim" "$data/bin/marsa-shim"
+            for name in php node npm npx composer; do cmp "$LIBEXEC/marsa-shim" "$data/shims/$name"; done
+            echo "the shims are in $data/shims"
+          else
+            echo "$INSTALLED makes no shims of its own: not checked"
+          fi
+          marsa --data-dir "$data" daemon stop
+
+      - name: brew upgrade
+        if: env.SOURCE == 'release'
+        run: |
+          old="$(brew --cellar marsa)/$INSTALLED"
+          marsa --data-dir "$DATA" daemon start
+          formula="$(brew --repository local/marsa)/Formula/marsa.rb"
+          sed -i '' "s/^  version \"$INSTALLED\"\$/  version \"$INSTALLED.1\"/" "$formula"
+          grep -q "^  version \"$INSTALLED.1\"\$" "$formula"
+          brew upgrade local/marsa/marsa
+          brew cleanup marsa || true
+          [ ! -e "$old" ] || { echo "::error::$old is still there"; exit 1; }
+          brew list --versions marsa
+          # The old daemon still runs from deleted files; the opt folder names the new ones.
+          marsa --data-dir "$DATA" daemon stop
+          marsa --data-dir "$DATA" daemon start
+          pid="$(jq -r .pid "$DATA/run/daemon.json")"
+          args="$(ps -o args= -p "$pid")"
+          echo "marsad: $args"
+          [[ "$args" == "$LIBEXEC/marsad "* ]] || { echo "::error::marsad does not run from $LIBEXEC"; exit 1; }
+          marsa --data-dir "$DATA" daemon stop
+
+      - name: The daemon log
+        if: always()
+        run: tail -n 40 "$DATA/logs/marsad.log" 2> /dev/null || true
