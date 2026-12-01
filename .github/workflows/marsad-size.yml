@@ -15,6 +15,7 @@ on:
       - crates/core/src/db_browser/**
       - tools/e2e/db-browser.sh
       - tools/e2e/api.sh
+      - tools/e2e/windows-idle-memory.ps1
       - .github/workflows/marsad-size.yml
   workflow_dispatch:
 
@@ -132,8 +133,8 @@ jobs:
 
       # The memory half of the budget: marsad idle against the baseline, and
       # while browsing a large SQLite file (tools/e2e/db-browser.sh). `ps`
-      # reads another program's memory on Linux and macOS only; Windows has
-      # the size check above.
+      # reads another program's memory on Linux and macOS only; the Windows
+      # step below reads the idle memory through PowerShell instead.
       - name: marsad memory, idle and while browsing
         if: runner.os != 'Windows'
         env:
@@ -141,4 +142,16 @@ jobs:
           MARSAD_BASE: ${{ github.workspace }}/target/release/marsad
           MARSA: ${{ runner.temp }}/marsa-new
         run: tools/e2e/db-browser.sh
+
+      # The Windows half of the memory measure, recorded only for now: the
+      # numbers land in the job's log, and no limit fails a pull request
+      # yet (the manager sets one after seeing them).
+      - name: marsad idle memory
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          MARSAD_NEW: ${{ runner.temp }}/marsad-new.exe
+          MARSAD_BASE: ${{ github.workspace }}/target/release/marsad.exe
+        run: ./tools/e2e/windows-idle-memory.ps1
 

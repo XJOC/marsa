@@ -31,8 +31,17 @@ where
 }
 
 /// The answer for a task that did not end: it panicked or was cancelled.
+/// The log says which, and no more: the text of a `JoinError` carries the
+/// panic's whole message, which may quote a value, past the filter of
+/// `panic_log`. The message itself is written by that hook, which hides
+/// what must not be logged.
 pub(crate) fn job_failed(what: &str, err: &JoinError) -> HttpError {
-    tracing::error!(error = %err, "the {what} job failed");
+    let how = if err.is_panic() {
+        "panicked"
+    } else {
+        "was cancelled"
+    };
+    tracing::error!("the {what} job {how}");
     HttpError::new(
         StatusCode::INTERNAL_SERVER_ERROR,
         codes::INTERNAL_ERROR,
@@ -77,6 +86,9 @@ pub(crate) fn global_error(err: &ConfigError) -> HttpError {
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::sync::{Arc, Mutex};
+
     use super::*;
     use axum::Json;
     use axum::extract::Path;
@@ -103,6 +115,70 @@ mod tests {
         assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(err.code, codes::INTERNAL_ERROR);
         assert_eq!(err.message, "the sites job failed");
+    }
+
+    /// A writer that keeps every log line in memory, for the tests below.
+    /// The panic's own hook writes to stderr, which this never sees.
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<String>>);
+
+    impl std::io::Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(bytes));
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Reads the log while the subscriber of `look` is in place.
+    async fn logged(look: impl Future<Output = ()>) -> String {
+        let capture = Capture::default();
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        look.await;
+        std::mem::take(&mut *capture.0.lock().unwrap())
+    }
+
+    /// The log line of a panicked job says so without its panic's message:
+    /// that message may quote a value (a hex token, a cell), and the text of
+    /// a `JoinError` would carry it past the filter of `panic_log`.
+    #[tokio::test]
+    async fn a_panicking_jobs_line_holds_no_panic_message() {
+        let log = logged(async {
+            let secret = "decafbad".repeat(16);
+            let err = blocking::<(), _>("db query", move || {
+                panic!("the value was {secret}");
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, codes::INTERNAL_ERROR);
+        })
+        .await;
+        assert!(log.contains("the db query job panicked"), "{log}");
+        assert!(!log.contains("decafbad"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_jobs_line_says_so() {
+        let log = logged(async {
+            let handle = tokio::spawn(std::future::pending::<()>());
+            handle.abort();
+            let err = handle.await.unwrap_err();
+            let http = job_failed("test", &err);
+            assert_eq!(http.code, codes::INTERNAL_ERROR);
+        })
+        .await;
+        assert!(log.contains("the test job was cancelled"), "{log}");
     }
 
     #[tokio::test]

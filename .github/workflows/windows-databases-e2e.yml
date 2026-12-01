@@ -27,7 +27,7 @@ on:
   pull_request:
     paths:
       - "crates/app/src/daemon/services/databases/**"
-      - "crates/app/src/daemon/services/supervisor.rs"
+      - "crates/app/src/daemon/services/supervisor/**"
       - "crates/core/src/databases/**"
       - "crates/core/src/services.rs"
       - "crates/core/src/platform/windows/**"
