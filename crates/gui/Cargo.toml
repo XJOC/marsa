@@ -49,6 +49,12 @@ tray-icon.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 winit.workspace = true
 
+# Embeds `assets/brand/marsa.rc` (the app icon) in the Windows binaries. The
+# build script calls it on Windows targets only; on other hosts it builds but
+# does nothing.
+[build-dependencies]
+embed-resource.workspace = true
+
 [dev-dependencies]
 # A fake daemon for the bridge's tests, as `marsa-core`'s client tests have.
 axum.workspace = true

@@ -21,7 +21,7 @@ use anyhow::Context as _;
 use eframe::egui;
 use marsa_gui::panel::{self, PanelExit};
 use marsa_gui::prefs::Prefs;
-use marsa_gui::{app, bridge, startup, strings, theme};
+use marsa_gui::{app, brand, bridge, startup, strings, theme};
 
 fn main() -> ExitCode {
     let started = Instant::now();
@@ -66,6 +66,7 @@ fn run(started: Instant) -> anyhow::Result<ExitCode> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(strings::APP_NAME)
+            .with_icon(brand::app_icon())
             .with_inner_size(window_size(&prefs))
             .with_min_inner_size(theme::SIZE.window_min),
         renderer: eframe::Renderer::Wgpu,
