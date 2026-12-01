@@ -83,21 +83,40 @@ join_and() {
 }
 download="https://github.com/XJOC/marsa/releases/download/v$VERSION"
 
+# Homebrew on a Mac: curl downloads the archive, so macOS puts no quarantine
+# mark on the programs, and `brew upgrade` updates them. The tap
+# XJOC/homebrew-marsa gets the formula of tools/release/formula.sh.
+brew="brew install xjoc/marsa/marsa"
 # The commands of the install scripts, for the systems in the release.
 unix=()
 if has darwin-; then unix+=(Mac); fi
 if has linux-; then unix+=(Linux); fi
 install="The command downloads the right file, checks it, and installs it."
+# The systems of the script, before the Mac's name changes below.
+script_systems=("${unix[@]}")
+if has darwin-; then
+  install+="
+
+**Mac** (Terminal), with [Homebrew](https://brew.sh):
+
+\`\`\`sh
+$brew
+\`\`\`
+
+Homebrew then shows the next steps. \`brew upgrade\` installs a new version."
+  # The script stays for a Mac without Homebrew.
+  unix[0]="Mac without Homebrew"
+fi
 if [ "${#unix[@]}" -gt 0 ]; then
   install+="
 
-**${unix[0]}${unix[1]:+ or ${unix[1]}}** (Terminal):
+**${unix[0]}${unix[1]:+, or ${unix[1]}}** (Terminal):
 
 \`\`\`sh
 curl -fsSL $download/install.sh | MARSA_VERSION=$VERSION sh
 \`\`\`"
   rights="\`sudo\`"
-  paths=" On $(join_and "${unix[@]}") it edits no shell file."
+  paths=" On $(join_and "${script_systems[@]}") it edits no shell file."
 else
   rights="admin rights"
   paths=""
@@ -182,6 +201,9 @@ $built"
 # The buttons come from main, so the pages need no other service, and a
 # button never changes its address between releases.
 buttons="https://raw.githubusercontent.com/XJOC/marsa/main/.github/release-buttons"
+# A Mac row of the download table: the Homebrew command, not a button. A
+# browser download gets the quarantine mark, and macOS then refuses Marsa.
+brew_row() { printf '| %s | Terminal: %s |\n' "$1" "\`$brew\`"; }
 # One row of the download table: the computer, the button's text for screen
 # readers, and the file of the button.
 row() {
@@ -206,7 +228,7 @@ section() { printf '<details>\n<summary><b>%s</b></summary>\n\n%s\n\n</details>\
   section "Verify your download" "$verify"
   printf '<a id="download"></a>\n\n## ⬇ Download\n\n'
   if has darwin-; then
-    printf '> **On a Mac?** Use the command in **Install with one command** above, not the button. Marsa is not signed by Apple yet, so macOS may refuse to open a file you download in a browser.\n\n'
+    printf '> **On a Mac?** Run the command in Terminal. Marsa is not signed by Apple yet, so macOS may refuse to open a file you download in a browser; Homebrew downloads it without that problem. The Mac files stay attached below the notes.\n\n'
   fi
   printf '| Your computer | Download |\n| --- | --- |\n'
   # The order of the table, most common computers first.
@@ -214,16 +236,13 @@ section() { printf '<details>\n<summary><b>%s</b></summary>\n\n%s\n\n</details>\
     has "$platform" || continue
     set_platform "$platform"
     case "$platform" in
-      darwin-arm64) row "**Mac** with an Apple chip (M1 or newer)" "Download for Mac, Apple chip" download-mac-apple-chip ;;
-      darwin-x64) row "**Mac** with an Intel processor" "Download for Mac, Intel" download-mac-intel ;;
+      darwin-arm64) brew_row "**Mac** with an Apple chip (M1 or newer)" ;;
+      darwin-x64) brew_row "**Mac** with an Intel processor" ;;
       windows-x64) row "**Windows** (preview)" "Download for Windows" download-windows ;;
       linux-x64) row "**Linux** on a normal PC (preview)" "Download for Linux" download-linux ;;
       linux-arm64) row "**Linux** on ARM, such as Raspberry Pi 4 or 5 (preview)" "Download for Linux ARM" download-linux-arm ;;
     esac
   done
-  if has darwin-; then
-    printf '\n**Which Mac do I have?** Open the Apple menu, then **About This Mac**. "Chip: Apple M…" means Apple chip. "Processor: Intel" means Intel.\n'
-  fi
 } > "$NOTES"
 
 cat SHA256SUMS
